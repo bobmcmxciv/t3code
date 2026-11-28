@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion Portal screen */
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
@@ -11,28 +12,44 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 
+function resolveCompanionOrigin(): string | null {
+  const explicitUrl = process.env.EXPO_PUBLIC_COMPANION_PORTAL_URL?.trim();
+  if (explicitUrl) {
+    try {
+      return new URL(explicitUrl).origin;
+    } catch {
+      return null;
+    }
+  }
+  const origin = process.env.EXPO_PUBLIC_COMPANION_ORIGIN?.trim().replace(/\/+$/, "");
+  return origin || null;
+}
+
 function resolveCompanionPortalUrl(): string | null {
   const explicitUrl = process.env.EXPO_PUBLIC_COMPANION_PORTAL_URL?.trim();
   if (explicitUrl) {
     return explicitUrl;
   }
-  const origin = process.env.EXPO_PUBLIC_COMPANION_ORIGIN?.trim().replace(/\/+$/, "");
+  const origin = resolveCompanionOrigin();
   if (origin) {
     return `${origin}/_portal/`;
   }
   return null;
 }
 
+const COMPANION_ORIGIN = resolveCompanionOrigin();
 const COMPANION_PORTAL_URL = resolveCompanionPortalUrl();
+const COMPANION_ADMIN_URL = COMPANION_ORIGIN ? `${COMPANION_ORIGIN}/_admin/` : null;
 
-type PortalTabKey = "projects" | "threads" | "usage" | "voice" | "fleet";
+type PortalTabKey = "status" | "projects" | "threads" | "usage" | "voice" | "fleet";
 
-const QUICK_TABS: readonly { readonly key: PortalTabKey; readonly label: string }[] = [
-  { key: "projects", label: "工作台" },
+const ADMIN_QUICK_TABS: readonly { readonly key: PortalTabKey; readonly label: string }[] = [
+  { key: "status", label: "节点与状态" },
+  { key: "projects", label: "项目" },
   { key: "threads", label: "跨机线程" },
   { key: "usage", label: "用量" },
   { key: "voice", label: "G14语音" },
-  { key: "fleet", label: "机群/授权" },
+  { key: "fleet", label: "运维" },
 ];
 
 export function CompanionPortalScreen() {
@@ -41,7 +58,9 @@ export function CompanionPortalScreen() {
   const selectDetail = useSelectWorkspaceDetail();
   const { savedConnectionsById } = useSavedRemoteConnections();
 
-  const [activeTab, setActiveTab] = useState<PortalTabKey>("projects");
+  const [activeTab, setActiveTab] = useState<PortalTabKey>("status");
+  const [isAdminUser, setIsAdminUser] = useState(false);
+  const [currentUrl, setCurrentUrl] = useState<string | null>(COMPANION_PORTAL_URL);
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -65,9 +84,33 @@ export function CompanionPortalScreen() {
 
   const switchPortalTab = (tab: PortalTabKey) => {
     setActiveTab(tab);
+    if (tab === "status") {
+      if (COMPANION_PORTAL_URL && currentUrl !== COMPANION_PORTAL_URL) {
+        setCurrentUrl(COMPANION_PORTAL_URL);
+        return;
+      }
+      webViewRef.current?.injectJavaScript(`
+        (function(){
+          try {
+            if (location.pathname.indexOf('/_admin') === 0) { location.href = '/_portal/'; return; }
+            if (typeof showTab === 'function') { showTab('fleet'); }
+          } catch(e) {}
+        })();
+        true;
+      `);
+      return;
+    }
+    if (COMPANION_ADMIN_URL && currentUrl !== COMPANION_ADMIN_URL) {
+      setCurrentUrl(COMPANION_ADMIN_URL);
+    }
     webViewRef.current?.injectJavaScript(`
       (function(){
         try {
+          if (location.pathname.indexOf('/_admin') !== 0) {
+            sessionStorage.setItem('t3_mobile_pending_tab', '${tab}');
+            location.href = '/_admin/';
+            return;
+          }
           if (typeof showTab === 'function') { showTab('${tab}'); }
         } catch(e) {}
       })();
@@ -79,6 +122,19 @@ export function CompanionPortalScreen() {
     (function() {
       try {
         document.documentElement.classList.toggle('dark', ${isDark ? "true" : "false"});
+        // Detect whether current authenticated account has Admin access (/_admin/ link or Admin page)
+        var isAdmin = location.pathname.indexOf('/_admin') === 0 || !!document.querySelector('a[href="/_admin/"]') || (window.STATE && window.STATE.me && window.STATE.me.role === 'admin');
+        if (window.ReactNativeWebView && isAdmin) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'roleDetected', isAdmin: true }));
+        }
+        // Apply any pending tab switch after navigating from /_portal/ -> /_admin/
+        if (location.pathname.indexOf('/_admin') === 0) {
+          var pendingTab = sessionStorage.getItem('t3_mobile_pending_tab');
+          if (pendingTab && typeof showTab === 'function') {
+            sessionStorage.removeItem('t3_mobile_pending_tab');
+            showTab(pendingTab);
+          }
+        }
         // Intercept Portal's openThread(envId, t3EnvId, threadId) so tapping a thread opens native Mobile Thread screen
         if (!window.__t3MobileBridged) {
           window.__t3MobileBridged = true;
@@ -102,7 +158,8 @@ export function CompanionPortalScreen() {
           if (typeof origShowTab === 'function') {
             window.showTab = function(name) {
               if (window.ReactNativeWebView && name) {
-                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'tabChanged', tab: String(name) }));
+                var mapped = (location.pathname.indexOf('/_admin') !== 0 && name === 'fleet') ? 'status' : String(name);
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'tabChanged', tab: mapped }));
               }
               return origShowTab.apply(this, arguments);
             };
@@ -123,8 +180,17 @@ export function CompanionPortalScreen() {
   const handleMessage = (event: WebViewMessageEvent) => {
     try {
       const msg = JSON.parse(event.nativeEvent.data);
-      if (msg?.type === "tabChanged" && typeof msg.tab === "string") {
-        const valid: readonly string[] = ["projects", "threads", "usage", "voice", "fleet"];
+      if (msg?.type === "roleDetected" && msg.isAdmin === true) {
+        setIsAdminUser(true);
+      } else if (msg?.type === "tabChanged" && typeof msg.tab === "string") {
+        const valid: readonly string[] = [
+          "status",
+          "projects",
+          "threads",
+          "usage",
+          "voice",
+          "fleet",
+        ];
         if (valid.includes(msg.tab)) {
           setActiveTab(msg.tab as PortalTabKey);
         }
@@ -146,18 +212,22 @@ export function CompanionPortalScreen() {
     } catch {}
   };
 
-  const portalUrl = COMPANION_PORTAL_URL;
+  const portalUrl = currentUrl ?? COMPANION_PORTAL_URL;
+  const visibleTabs = isAdminUser
+    ? ADMIN_QUICK_TABS
+    : [{ key: "status" as const, label: "节点与状态" }];
 
   if (!portalUrl) {
     return (
       <View className="flex-1 bg-screen">
-        <AppBar title="工作台" hideBottomBorder />
+        <AppBar title="节点与状态" hideBottomBorder />
         <View className="flex-1 items-center justify-center px-6">
           <Text className="text-center text-sm font-t3-medium text-foreground">
-            未配置 Companion 工作台地址
+            未配置 Companion 节点面板地址
           </Text>
           <Text className="mt-2 text-center text-xs text-foreground-muted">
-            请在构建时设置 EXPO_PUBLIC_COMPANION_ORIGIN 或 EXPO_PUBLIC_COMPANION_PORTAL_URL 环境变量。
+            请在构建时设置 EXPO_PUBLIC_COMPANION_ORIGIN 或 EXPO_PUBLIC_COMPANION_PORTAL_URL
+            环境变量。
           </Text>
         </View>
       </View>
@@ -166,15 +236,21 @@ export function CompanionPortalScreen() {
 
   return (
     <View className="flex-1 bg-screen">
-      <AppBar title="工作台" hideBottomBorder />
+      <AppBar title="节点与状态" hideBottomBorder />
       {/* Single-row compact quick-jump bar directly under native AppBar (zero double top inset) */}
       <View className="border-b border-border-subtle bg-header">
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 4, paddingBottom: 8, gap: 6, alignItems: "center" }}
+          contentContainerStyle={{
+            paddingHorizontal: 12,
+            paddingTop: 4,
+            paddingBottom: 8,
+            gap: 6,
+            alignItems: "center",
+          }}
         >
-          {QUICK_TABS.map((item) => {
+          {visibleTabs.map((item) => {
             const selected = activeTab === item.key;
             return (
               <Pressable
@@ -250,10 +326,7 @@ export function CompanionPortalScreen() {
           pullToRefreshEnabled={Platform.OS === "ios"}
         />
         {loading ? (
-          <View
-            pointerEvents="none"
-            className="absolute inset-x-0 top-3 items-center"
-          >
+          <View pointerEvents="none" className="absolute inset-x-0 top-3 items-center">
             <View className="flex-row items-center gap-2 rounded-full border border-border-subtle bg-grouped-card px-3 py-1.5">
               <AppActivityIndicator size="small" colorClassName="accent-primary" />
               <Text className="text-xs text-foreground-muted">正在加载工作台…</Text>
