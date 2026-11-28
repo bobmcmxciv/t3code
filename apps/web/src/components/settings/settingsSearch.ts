@@ -507,10 +507,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
-    id: "compact-groups-sidebar",
-    title: msg("Compact Recent + Groups sidebar"),
-    to: "/settings/labs",
-    searchTerms: [msg("recent groups folders compact minimal hapi sidebar")],
+    id: "interface-view",
+    title: msg("Interface view"),
+    to: "/settings/appearance",
+    searchTerms: [msg("layout view classic traditional new bobuddy compact recent groups sidebar")],
   },
   {
     id: "boring-sidebar",

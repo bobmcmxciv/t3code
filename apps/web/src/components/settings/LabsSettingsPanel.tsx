@@ -38,7 +38,6 @@ export function LabsSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="beta" title={gt("Beta")}>
-        <CompactGroupsSidebarRow />
         <BoringSidebarRow />
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
@@ -51,31 +50,6 @@ export function LabsSettingsPanel() {
         <AgentFeedbackRow />
       </SettingsSection>
     </SettingsPageContainer>
-  );
-}
-
-function CompactGroupsSidebarRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  return (
-    <SettingsRow
-      {...searchableSetting("compact-groups-sidebar")}
-      devicePreference
-      description={gt(
-        "Show top 5 recent threads above collapsible project groups, with clean title-and-date rows.",
-      )}
-      control={
-        <Switch
-          checked={settings.compactGroupsSidebarEnabled}
-          onCheckedChange={(checked) =>
-            updateSettings({ compactGroupsSidebarEnabled: Boolean(checked) })
-          }
-          aria-label={gt("Compact Recent + Groups sidebar")}
-        />
-      }
-    />
   );
 }
 

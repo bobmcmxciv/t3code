@@ -75,6 +75,13 @@ function environmentIdentificationOptions(
   ];
 }
 
+type InterfaceViewMode = "new" | "classic";
+
+const INTERFACE_VIEW_LABELS: Record<InterfaceViewMode, string> = {
+  new: msg("New view (BOBuddy)"),
+  classic: msg("Classic view"),
+};
+
 const CHAT_WIDTH_LABELS: Record<ChatWidth, string> = {
   comfortable: msg("Comfortable"),
   wide: msg("Wide"),
@@ -175,6 +182,70 @@ export function AppearanceSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="appearance-interface" title={gt("Interface")}>
+        <SettingsRow
+          {...searchableSetting("interface-view")}
+          devicePreference
+          description={gt(
+            "Switch between the new compact BOBuddy layout and the classic T3 workspace view.",
+          )}
+          resetAction={
+            settings.boringSidebarEnabled || !settings.compactGroupsSidebarEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset interface view to default")}
+                onClick={() =>
+                  updateSettings({
+                    compactGroupsSidebarEnabled: true,
+                    boringSidebarEnabled: false,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-48">
+              <Select
+                value={
+                  !settings.boringSidebarEnabled && settings.compactGroupsSidebarEnabled
+                    ? "new"
+                    : "classic"
+                }
+                onValueChange={(value) => {
+                  if (value === "new") {
+                    updateSettings({
+                      compactGroupsSidebarEnabled: true,
+                      boringSidebarEnabled: false,
+                    });
+                  } else if (value === "classic") {
+                    updateSettings({
+                      compactGroupsSidebarEnabled: false,
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full min-w-0"
+                  aria-label={gt("Interface view")}
+                >
+                  <SelectValue>
+                    {m(
+                      INTERFACE_VIEW_LABELS[
+                        !settings.boringSidebarEnabled && settings.compactGroupsSidebarEnabled
+                          ? "new"
+                          : "classic"
+                      ],
+                    )}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="new">{m(INTERFACE_VIEW_LABELS.new)}</SelectItem>
+                  <SelectItem value="classic">{m(INTERFACE_VIEW_LABELS.classic)}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+
         <SettingsRow
           {...searchableSetting("setting-appearance-contrast")}
           description={gt("Adjust the contrast of colors and borders across the interface.")}
