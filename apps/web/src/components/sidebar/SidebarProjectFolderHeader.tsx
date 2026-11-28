@@ -138,33 +138,36 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         )}
         {/* The name keeps its width; the machine label only takes what is left, and also pushes
             the count and chevron to the end. */}
-        <span className="min-w-0 truncate text-sm font-medium tracking-tight text-sidebar-foreground">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium tracking-tight text-sidebar-foreground">
           {group.displayName}
         </span>
         {group.pinned ? (
           <PinIcon aria-hidden className="size-3 shrink-0 text-sidebar-muted-foreground/70" />
         ) : null}
-        <span className="min-w-0 flex-1 basis-0 truncate text-2xs font-normal text-sidebar-muted-foreground">
-          {environmentLabels}
-        </span>
+        {!compact && environmentLabels ? (
+          <span className="min-w-0 flex-1 basis-0 truncate text-2xs font-normal text-sidebar-muted-foreground">
+            {environmentLabels}
+          </span>
+        ) : null}
         {dot ? (
           <span className={cn("size-1.5 shrink-0 rounded-full", FOLDER_DOT_CLASS_NAME[dot])}>
             <span className="sr-only">{m(FOLDER_DOT_LABEL[dot])}</span>
           </span>
         ) : null}
-        {threadCount > 0 ? (
+        {!compact && threadCount > 0 ? (
           <span className="shrink-0 rounded-full bg-sidebar/75 px-1.5 py-0.5 text-2xs leading-none font-medium tabular-nums text-sidebar-foreground/75 group-hover/project-folder:invisible group-has-[[data-sidebar-action-for]:focus]/project-folder:invisible pointer-coarse:invisible">
             {threadCount}
           </span>
         ) : null}
-        <ChevronDownIcon
-          aria-hidden
-          className={cn(
-            "size-3.5 shrink-0 text-sidebar-muted-foreground transition-transform",
-            compact && "group-hover/project-folder:invisible",
-            collapsed && "-rotate-90",
-          )}
-        />
+        {!compact ? (
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 text-sidebar-muted-foreground transition-transform",
+              collapsed && "-rotate-90",
+            )}
+          />
+        ) : null}
       </button>
       {/* Sits over the count/chevron on hover or focus so users can create a thread or open group actions in one click. */}
       <span

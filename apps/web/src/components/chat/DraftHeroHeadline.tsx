@@ -13,6 +13,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
+import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -65,6 +66,9 @@ export function DraftHeroHeadline({
   activeProjectTitle,
 }: DraftHeroHeadlineProps) {
   const gt = useGT();
+  const compactGroupsMode = useClientSettings(
+    (s) => !s.boringSidebarEnabled && s.compactGroupsSidebarEnabled,
+  );
   const projects = useProjects();
   const { environments } = useEnvironments();
   // A boolean, so typing in a draft does not re-render the hero.
@@ -181,7 +185,10 @@ export function DraftHeroHeadline({
           const entry = projectEntryByKey.get(item.value);
           if (!entry) return false;
           const envLabels = entry.group.memberProjects
-            .map((member) => environmentLabelById.get(member.environmentId) ?? member.environmentLabel ?? "")
+            .map(
+              (member) =>
+                environmentLabelById.get(member.environmentId) ?? member.environmentLabel ?? "",
+            )
             .join(" ");
           return pickerFilter.contains(
             { value: item.value, label: envLabels },
@@ -461,7 +468,7 @@ export function DraftHeroHeadline({
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
-      {hasMultipleMachines && shouldShowProjectMenu ? (
+      {!compactGroupsMode && hasMultipleMachines && shouldShowProjectMenu ? (
         <div
           data-testid="draft-hero-machine-bar"
           className="pointer-events-auto mb-3 flex max-w-full flex-wrap items-center justify-center gap-1.5"
@@ -511,7 +518,7 @@ export function DraftHeroHeadline({
           )}
         </h1>
       )}
-      {scratchWorkspaceRoot === null ? null : (
+      {compactGroupsMode || scratchWorkspaceRoot === null ? null : (
         <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">
           {isScratchDraft ? projectSelector : orStartWithoutProject}
         </p>

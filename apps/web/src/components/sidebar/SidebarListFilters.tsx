@@ -49,6 +49,7 @@ export function SidebarEnvironmentFilter(props: {
   readonly environments: ReadonlyArray<SidebarEnvironmentFilterOption>;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly onChange: (environmentId: EnvironmentId | null) => void;
+  readonly fullWidth?: boolean;
 }) {
   const gt = useGT();
   const selected = props.environments.find(
@@ -58,14 +59,33 @@ export function SidebarEnvironmentFilter(props: {
     <Menu>
       <MenuTrigger
         render={
-          <SidebarFilterChip
-            active={selected !== undefined}
-            aria-label={gt("Filter threads by environment")}
-          />
+          props.fullWidth ? (
+            <button
+              type="button"
+              data-testid="sidebar-env-filter-full"
+              data-active={selected !== undefined ? "" : undefined}
+              aria-label={gt("Filter threads by environment")}
+              className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-sidebar-border/80 bg-background/70 px-2.5 text-xs font-medium text-sidebar-foreground transition-colors outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-hover"
+            />
+          ) : (
+            <SidebarFilterChip
+              active={selected !== undefined}
+              aria-label={gt("Filter threads by environment")}
+            />
+          )
         }
       >
-        <ServerIcon aria-hidden className="size-3 shrink-0" />
-        <span className="min-w-0 truncate">{selected?.label ?? gt("All environments")}</span>
+        {props.fullWidth ? (
+          <>
+            <span className="min-w-0 truncate">{selected?.label ?? gt("All environments")}</span>
+            <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-60" />
+          </>
+        ) : (
+          <>
+            <ServerIcon aria-hidden className="size-3 shrink-0" />
+            <span className="min-w-0 truncate">{selected?.label ?? gt("All environments")}</span>
+          </>
+        )}
       </MenuTrigger>
       <MenuPopup align="start" className="max-w-72">
         <MenuRadioGroup

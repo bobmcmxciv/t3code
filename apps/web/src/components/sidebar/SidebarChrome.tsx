@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
   LayoutGridIcon,
+  SearchIcon,
   SettingsIcon,
 } from "lucide-react";
 import { resolveCompanionPortalUrl } from "@t3tools/shared/companionSubscriptions";
@@ -52,8 +53,14 @@ import { observeResize } from "~/lib/observeResize";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
+  compactGroupsMode = false,
+  searchActive = false,
+  onToggleSearch,
 }: {
   isElectron: boolean;
+  compactGroupsMode?: boolean;
+  searchActive?: boolean;
+  onToggleSearch?: () => void;
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
@@ -70,7 +77,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   return (
     <div
       className={cn(
-        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-2.5",
         isElectron && "drag-region",
       )}
     >
@@ -84,8 +91,11 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       </div>
       <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
         <div className="flex shrink-0 items-center gap-1">
-          <SidebarBrand onBackdrop={backdropVariant !== null} />
-          {isElectron ? (
+          <SidebarBrand
+            onBackdrop={backdropVariant !== null}
+            compactGroupsMode={compactGroupsMode}
+          />
+          {isElectron && !compactGroupsMode ? (
             <div className="hidden items-center md:flex">
               <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
               <HistoryNavigationButton direction="forward" onBackdrop={backdropVariant !== null} />
@@ -100,6 +110,45 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           </div>
         ) : null}
       </div>
+      {compactGroupsMode ? (
+        <div className="relative z-10 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <SidebarTrigger
+                  variant={backdropVariant ? "media-navigation" : "ghost"}
+                  className="hidden size-7 md:inline-flex"
+                  aria-label={gt("Collapse sidebar")}
+                />
+              }
+            />
+            <TooltipPopup side="bottom">{gt("Collapse sidebar (⌘B)")}</TooltipPopup>
+          </Tooltip>
+          {onToggleSearch ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant={
+                      searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
+                    }
+                    data-testid="sidebar-search-toggle"
+                    aria-label={gt("Search threads")}
+                    aria-pressed={searchActive}
+                    className="size-7"
+                    onClick={onToggleSearch}
+                  />
+                }
+              >
+                <SearchIcon className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{gt("Search threads")}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -174,18 +223,37 @@ function HistoryNavigationButton({
   );
 }
 
-function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+function SidebarBrand({
+  onBackdrop,
+  compactGroupsMode = false,
+}: {
+  onBackdrop: boolean;
+  compactGroupsMode?: boolean;
+}) {
   const gt = useGT();
   return (
     <Link
-      aria-label={gt("T3 Code home")}
+      aria-label={compactGroupsMode ? gt("BOBuddy home") : gt("T3 Code home")}
+      data-testid={compactGroupsMode ? "sidebar-brand-bobuddy" : undefined}
       className={cn(
-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+        "relative z-10 hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+        compactGroupsMode ? "ml-3" : "ml-[var(--workspace-titlebar-content-left)]",
         onBackdrop ? "text-white" : "text-foreground",
       )}
       to="/"
     >
-      <SidebarBrandMark onBackdrop={onBackdrop} />
+      {compactGroupsMode ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold tracking-tight">
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+          <span>{"BOBuddy"}</span>
+          <span className="rounded bg-primary/12 px-1 py-0.5 text-3xs leading-none font-medium text-primary">
+            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- release channel tag */}
+            {"Beta"}
+          </span>
+        </span>
+      ) : (
+        <SidebarBrandMark onBackdrop={onBackdrop} />
+      )}
     </Link>
   );
 }
