@@ -1,0 +1,129 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import {
+  buildCompactRecentSlice,
+  groupAllThreadsIntoCompactGroups,
+  RECENT_THREADS_DEFAULT_LIMIT,
+  selectThreadsInProjectGroup,
+} from "./compactGroupsSidebar.logic";
+
+function makeThread(
+  id: string,
+  projectId: string,
+  updatedAt: string,
+  environmentId = "env-1",
+): EnvironmentThreadShell {
+  return {
+    id: ThreadId.make(id),
+    environmentId: EnvironmentId.make(environmentId),
+    projectId: ProjectId.make(projectId),
+    title: `Thread ${id}`,
+    createdAt: updatedAt,
+    updatedAt,
+    archivedAt: null,
+    deletedAt: null,
+    settledAt: null,
+    unsettledAt: null,
+    settledOverride: null,
+    pinnedAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    lastVisitedAt: null,
+    branch: null,
+    worktreePath: null,
+    pullRequests: [],
+    latestRun: null,
+    providerInstanceId: null,
+    modelSelection: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: ThreadId.make(id) },
+  } as unknown as EnvironmentThreadShell;
+}
+
+function makeGroup(
+  projectId: string,
+  displayName: string,
+  environmentId = "env-1",
+): SidebarProjectSnapshot {
+  const member = {
+    id: ProjectId.make(projectId),
+    environmentId: EnvironmentId.make(environmentId),
+    title: displayName,
+    workspaceRoot: `/work/${projectId}`,
+    environmentLabel: environmentId,
+  };
+  return {
+    projectKey: `${environmentId}:${projectId}`,
+    displayName,
+    workspaceRoot: member.workspaceRoot,
+    id: member.id,
+    environmentId: member.environmentId,
+    pinned: false,
+    archived: false,
+    memberProjects: [member],
+    memberProjectRefs: [{ environmentId: member.environmentId, projectId: member.id }],
+  } as unknown as SidebarProjectSnapshot;
+}
+
+describe("compactGroupsSidebar.logic", () => {
+  it("caps recent threads at 5 when collapsed and reveals all when expanded", () => {
+    const active = Array.from({ length: 7 }, (_, i) =>
+      makeThread(`t${i + 1}`, "p1", `2026-11-28T0${i}:00:00.000Z`),
+    );
+    const collapsed = buildCompactRecentSlice({
+      pinnedThreads: [],
+      activeThreads: active,
+      settledThreads: [],
+      expanded: false,
+    });
+    expect(RECENT_THREADS_DEFAULT_LIMIT).toBe(5);
+    expect(collapsed.visibleThreads.map((t) => t.id)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    expect(collapsed.hiddenCount).toBe(2);
+    expect(collapsed.canToggle).toBe(true);
+
+    const expanded = buildCompactRecentSlice({
+      pinnedThreads: [],
+      activeThreads: active,
+      settledThreads: [],
+      expanded: true,
+    });
+    expect(expanded.visibleThreads).toHaveLength(7);
+    expect(expanded.hiddenCount).toBe(0);
+    expect(expanded.canToggle).toBe(true);
+  });
+
+  it("backfills recent list with newest settled threads when active+pinned < 5 and deduplicates", () => {
+    const t1 = makeThread("t1", "p1", "2026-11-28T05:00:00.000Z");
+    const s1 = makeThread("s1", "p1", "2026-11-28T03:00:00.000Z");
+    const s2 = makeThread("s2", "p2", "2026-11-28T04:00:00.000Z");
+    const res = buildCompactRecentSlice({
+      pinnedThreads: [t1],
+      activeThreads: [t1],
+      settledThreads: [s1, s2],
+      expanded: false,
+    });
+    expect(res.visibleThreads.map((t) => t.id)).toEqual(["t1", "s2", "s1"]);
+    expect(res.canToggle).toBe(false);
+    expect(res.hiddenCount).toBe(0);
+  });
+
+  it("groups active and settled threads into their corresponding project groups sorted by recency", () => {
+    const g1 = makeGroup("p1", "Alpha");
+    const g2 = makeGroup("p2", "Beta");
+    const older = makeThread("a1", "p1", "2026-11-26T01:00:00.000Z");
+    const newer = makeThread("a2", "p1", "2026-11-28T02:00:00.000Z");
+    const buckets = groupAllThreadsIntoCompactGroups([g1, g2], [older, newer, older]);
+    expect(buckets[0]?.threads.map((t) => t.id)).toEqual(["a2", "a1"]);
+    expect(buckets[1]?.threads).toEqual([]);
+  });
+
+  it("selects unique threads belonging to a project group for batch archiving", () => {
+    const g1 = makeGroup("p1", "Alpha");
+    const t1 = makeThread("a1", "p1", "2026-11-28T01:00:00.000Z");
+    const t2 = makeThread("b1", "p2", "2026-11-28T01:00:00.000Z");
+    const selected = selectThreadsInProjectGroup(g1, [t1, t2, t1]);
+    expect(selected.map((t) => t.id)).toEqual(["a1"]);
+  });
+});

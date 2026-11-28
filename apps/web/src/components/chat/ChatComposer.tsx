@@ -225,7 +225,9 @@ import {
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
+import { ComposerContextIndicator } from "./ComposerContextIndicator";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
@@ -406,6 +408,7 @@ export interface ChatComposerProps {
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
   resumeCompactionTokens: number | null;
+  contextWindow?: ContextWindowSnapshot | null;
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
@@ -4058,7 +4061,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                  <div className="me-2 flex items-center gap-1">
+                    {composerAttachButton}
+                    <ComposerContextIndicator usage={props.contextWindow} />
+                  </div>
+                ) : !dictationTakesFooter && props.contextWindow ? (
+                  <div className="me-2 flex items-center">
+                    <ComposerContextIndicator usage={props.contextWindow} />
+                  </div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"

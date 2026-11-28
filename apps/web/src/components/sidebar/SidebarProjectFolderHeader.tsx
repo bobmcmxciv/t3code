@@ -1,7 +1,14 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ContextMenuSource } from "@t3tools/contracts";
-import { ChevronDownIcon, SquarePenIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  FolderIcon,
+  MoreHorizontalIcon,
+  PinIcon,
+  PlusCircleIcon,
+  SquarePenIcon,
+} from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
 
@@ -55,6 +62,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   totalThreadCount?: number;
   /** Name the folder's machines when the list spans several environments. */
   showEnvironment?: boolean;
+  /** Minimalist group-row style aligned with the Recent + Groups sidebar. */
+  compact?: boolean;
   onToggle: (group: SidebarProjectSnapshot) => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
   onContextMenu: (
@@ -92,10 +101,14 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         })),
       )
     : null;
+  const compact = props.compact ?? false;
   return (
     <li
       data-testid="sidebar-project-folder"
-      className="group/project-folder relative mt-2.5 mb-0.5 list-none first:mt-0"
+      className={cn(
+        "group/project-folder relative list-none first:mt-0",
+        compact ? "mt-1 mb-0.5" : "mt-2.5 mb-0.5",
+      )}
     >
       <button
         type="button"
@@ -110,15 +123,27 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             contextMenuSourceOf(event),
           );
         }}
-        style={{ borderLeftColor: accentColor }}
-        className="flex h-8.5 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) border border-sidebar-border/60 border-l-3 bg-sidebar-control-surface px-2.5 text-left outline-none transition-colors hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        style={compact ? undefined : { borderLeftColor: accentColor }}
+        className={cn(
+          "flex w-full cursor-pointer items-center gap-2 rounded-(--control-radius) text-left outline-none transition-colors hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          compact
+            ? "h-8 px-2"
+            : "h-8.5 border border-sidebar-border/60 border-l-3 bg-sidebar-control-surface px-2.5",
+        )}
       >
-        <ProjectFavicon project={group} className="size-4 shrink-0" />
+        {compact ? (
+          <FolderIcon aria-hidden className="size-4 shrink-0 text-sidebar-muted-foreground" />
+        ) : (
+          <ProjectFavicon project={group} className="size-4 shrink-0" />
+        )}
         {/* The name keeps its width; the machine label only takes what is left, and also pushes
             the count and chevron to the end. */}
-        <span className="min-w-0 truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
+        <span className="min-w-0 truncate text-sm font-medium tracking-tight text-sidebar-foreground">
           {group.displayName}
         </span>
+        {group.pinned ? (
+          <PinIcon aria-hidden className="size-3 shrink-0 text-sidebar-muted-foreground/70" />
+        ) : null}
         <span className="min-w-0 flex-1 basis-0 truncate text-2xs font-normal text-sidebar-muted-foreground">
           {environmentLabels}
         </span>
@@ -136,12 +161,18 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           aria-hidden
           className={cn(
             "size-3.5 shrink-0 text-sidebar-muted-foreground transition-transform",
+            compact && "group-hover/project-folder:invisible",
             collapsed && "-rotate-90",
           )}
         />
       </button>
-      {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}
-      <span className="absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
+      {/* Sits over the count/chevron on hover or focus so users can create a thread or open group actions in one click. */}
+      <span
+        className={cn(
+          "absolute inset-y-0 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100",
+          compact ? "right-1" : "right-6",
+        )}
+      >
         <Tooltip>
           <TooltipTrigger
             render={
@@ -150,16 +181,45 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
                 size="icon-xs"
                 variant="ghost-muted"
                 aria-label={gt("New thread in {project}", { project: group.displayName })}
-                onClick={() => props.onNewThread(group)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onNewThread(group);
+                }}
               />
             }
           >
-            <SquarePenIcon aria-hidden />
+            {compact ? (
+              <PlusCircleIcon aria-hidden className="size-3.5" />
+            ) : (
+              <SquarePenIcon aria-hidden />
+            )}
           </TooltipTrigger>
           <TooltipPopup>
             <T>
               New thread in <Var>{group.displayName}</Var>
             </T>
+          </TooltipPopup>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                data-sidebar-action-for={`${rowId}:menu`}
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt("Group actions for {project}", { project: group.displayName })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  props.onContextMenu(group, { x: rect.left, y: rect.bottom + 4 }, "mouse");
+                }}
+              />
+            }
+          >
+            <MoreHorizontalIcon aria-hidden className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>
+            <T>Group actions</T>
           </TooltipPopup>
         </Tooltip>
       </span>

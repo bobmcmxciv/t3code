@@ -51,6 +51,7 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
+  MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
@@ -603,8 +604,9 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
-  // "folder-multiline" adds the card's environment and PR line under it.
-  variant: "card" | "slim" | "folder" | "folder-multiline";
+  // "folder-multiline" adds the card's environment and PR line under it;
+  // "minimal" renders only title + relative date (and a subtle running dot when active).
+  variant: "card" | "slim" | "folder" | "folder-multiline" | "minimal";
   navigationParent?: string | undefined;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
@@ -1340,7 +1342,20 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
-    const inFolder = variant === "folder" || multiline;
+    const isMinimal = variant === "minimal";
+    const inFolder =
+      variant === "folder" ||
+      multiline ||
+      (isMinimal && Boolean(props.navigationParent?.startsWith("folder:")));
+    const minimalLiveDot =
+      isMinimal &&
+      (status === "working" || status === "preparing"
+        ? "bg-info"
+        : status === "waiting"
+          ? "bg-warning"
+          : status === "failed"
+            ? "bg-error"
+            : null);
     return (
       <li
         data-thread-item={threadKey}
@@ -1364,13 +1379,21 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                 data-sidebar-parent={props.navigationParent}
                 aria-label={accessibility.label}
                 aria-current={accessibility.current}
-                data-testid={inFolder ? "sidebar-row-folder" : "sidebar-row-slim"}
+                data-testid={
+                  isMinimal
+                    ? "sidebar-row-minimal"
+                    : inFolder
+                      ? "sidebar-row-folder"
+                      : "sidebar-row-slim"
+                }
                 aria-busy={isRegeneratingTitle || undefined}
                 className={cn(
                   rowSurfaceClassName,
                   multiline
                     ? "flex flex-col justify-center px-2.5 py-1.5"
-                    : "flex h-9 items-center gap-2.5 px-2.5",
+                    : isMinimal
+                      ? "flex h-8 items-center gap-2 px-2.5"
+                      : "flex h-9 items-center gap-2.5 px-2.5",
                   // Nested inside its project folder with a visible left guide rail.
                   inFolder && "ps-2.5",
                 )}
@@ -1386,7 +1409,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
           >
             {/* `contents` keeps one-line rows a single flex row. */}
             <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-              {inFolder ? null : (
+              {inFolder || isMinimal ? null : (
                 <span
                   className={cn(
                     "flex shrink-0 items-center transition-opacity",
@@ -1399,12 +1422,18 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                   ) : null}
                 </span>
               )}
+              {minimalLiveDot ? (
+                <span
+                  aria-hidden
+                  className={cn("size-1.5 shrink-0 rounded-full", minimalLiveDot)}
+                />
+              ) : null}
               {draftIndicator}
               {title}
               {multiline ? titleLineIcons : null}
-              {pinIndicator}
-              {multiline ? null : terminalStatusIcon}
-              {multiline ? null : issueBadge}
+              {isMinimal ? null : pinIndicator}
+              {multiline || isMinimal ? null : terminalStatusIcon}
+              {multiline || isMinimal ? null : issueBadge}
               {isRegeneratingTitle ? (
                 <span role="status" className="sr-only">
                   <T>Regenerating title</T>
@@ -1436,7 +1465,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                         <AlarmClockIcon aria-hidden className="size-3" />
                         {props.snoozeWakeLabelText}
                       </span>
-                    ) : (inFolder ? isWokeStatus : isWoke) ? (
+                    ) : !isMinimal && (inFolder ? isWokeStatus : isWoke) ? (
                       <Tooltip>
                         <TooltipTrigger
                           render={
@@ -1457,7 +1486,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                           <T>Dismiss Woke notification</T>
                         </TooltipPopup>
                       </Tooltip>
-                    ) : inFolder && topStatus ? (
+                    ) : !isMinimal && inFolder && topStatus ? (
                       // Folder rows have no status line, so the status takes the time slot.
                       <span
                         className={cn(
@@ -1480,7 +1509,26 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       </span>
                     )}
                   </span>
-                  {variantAction === "unsnooze" ? (
+                  {isMinimal ? (
+                    <button
+                      type="button"
+                      aria-label={gt("More thread actions")}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        props.onContextMenu(
+                          threadRef,
+                          { x: rect.left, y: rect.bottom + 4 },
+                          "mouse",
+                        );
+                      }}
+                      onPointerDown={handleActionPointerDown}
+                      className="pointer-events-none absolute inset-y-0 right-0 -mr-1 inline-flex cursor-pointer items-center justify-center rounded-md bg-transparent px-1.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100"
+                    >
+                      <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
+                    </button>
+                  ) : variantAction === "unsnooze" ? (
                     !props.snoozeSupported ? null : (
                       <button
                         type="button"

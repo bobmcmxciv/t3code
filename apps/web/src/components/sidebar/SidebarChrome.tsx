@@ -325,7 +325,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           {companionPortalUrl ? (
             <SidebarUtilityItem
               icon={<LayoutGridIcon />}
-              label={gt("工作台")}
+              label={gt("节点与状态")}
               onClick={handleWorkbenchClick}
             />
           ) : null}

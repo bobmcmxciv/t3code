@@ -41,13 +41,13 @@ export function WorkbenchPage() {
   };
 
   return (
-    <AppRouteModal label={gt("工作台")}>
+    <AppRouteModal label={gt("节点与状态")}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b ps-5 pe-2">
           <div className="flex min-w-0 items-center gap-2">
             <LayoutGridIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <h1 className="truncate text-sm font-medium text-foreground">
-              <T>工作台</T>
+              <T>节点与状态</T>
             </h1>
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -56,7 +56,7 @@ export function WorkbenchPage() {
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  aria-label={gt("刷新工作台")}
+                  aria-label={gt("刷新节点与状态")}
                   onClick={handleReload}
                 >
                   <RefreshIcon className="size-3.5" refreshing={!loaded} />
@@ -80,7 +80,7 @@ export function WorkbenchPage() {
             <iframe
               key={reloadNonce}
               src={portalUrl}
-              title={gt("工作台")}
+              title={gt("节点与状态")}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
               onLoad={() => setLoaded(true)}
               allow="clipboard-read; clipboard-write; microphone"

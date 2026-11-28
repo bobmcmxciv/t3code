@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import { m } from "../i18n/messages";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
@@ -71,6 +71,8 @@ import {
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   FolderIcon,
   FolderPlusIcon,
   PlusIcon,
@@ -157,8 +159,10 @@ import {
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import { environmentProjects } from "../state/projects";
+import { environmentProjects, projectEnvironment } from "../state/projects";
+import { shellEnvironment } from "../state/shell";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -292,6 +296,11 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
+import {
+  buildCompactRecentSlice,
+  groupAllThreadsIntoCompactGroups,
+  selectThreadsInProjectGroup,
+} from "./sidebar/compactGroupsSidebar.logic";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -980,6 +989,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const deleteProject = useOrchestrationCommand(projectEnvironment.delete, {
+    reportFailure: false,
+  });
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
+    reportFailure: false,
+  });
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
     onError: (error) => {
       toastManager.add(
@@ -1020,6 +1035,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
+  const compactGroupsSidebarEnabled = useClientSettings(
+    (settings) => settings.compactGroupsSidebarEnabled,
+  );
+  const compactGroupsMode = !boringSidebarEnabled && compactGroupsSidebarEnabled;
+  const isZhLocale = useLocale().toLowerCase().startsWith("zh");
+  const uiLabel = (zh: string, en: string) => (isZhLocale ? zh : en);
+  const [recentExpanded, setRecentExpanded] = useState(false);
+  const [recentSectionCollapsed, setRecentSectionCollapsed] = useState(false);
+  const [groupsSectionCollapsed, setGroupsSectionCollapsed] = useState(false);
+  const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
+  const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
@@ -1374,20 +1400,44 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
+      const groupThreads = selectThreadsInProjectGroup(group, listedThreads);
       void (async () => {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
               { id: "new-thread", label: gt("New thread") },
-              { id: "copy-path", label: gt("Copy path") },
+              {
+                id: "project-settings",
+                label: uiLabel("编辑分组", gt("Edit group")),
+                icon: "settings",
+              },
+              { id: "open-folder", label: uiLabel("打开文件夹", gt("Open folder")) },
               ...(canPinProject(group)
                 ? [
                     group.pinned
-                      ? { id: "unpin", label: gt("Unpin project"), icon: "pin-off" }
-                      : { id: "pin", label: gt("Pin project"), icon: "pin" },
+                      ? {
+                          id: "unpin",
+                          label: uiLabel("取消置顶", gt("Unpin group")),
+                          icon: "pin-off",
+                        }
+                      : { id: "pin", label: uiLabel("置顶", gt("Pin group")), icon: "pin" },
                   ]
                 : []),
-              { id: "project-settings", label: gt("Project settings"), icon: "settings" },
+              ...(groupThreads.length > 0
+                ? [
+                    {
+                      id: "archive-all",
+                      label: isZhLocale
+                        ? gt("一键关闭所有会话 ({count})", { count: groupThreads.length })
+                        : gt("Close all threads ({count})", { count: groupThreads.length }),
+                    },
+                  ]
+                : []),
+              {
+                id: "remove-project",
+                label: uiLabel("移除分组", gt("Remove group")),
+                destructive: true,
+              },
             ],
             position,
             source,
@@ -1398,9 +1448,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "new-thread":
             startThreadInProjectFolder(group);
             return;
-          case "copy-path":
-            copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
+          case "open-folder": {
+            const config = serverConfigs.get(group.environmentId);
+            const canReveal = config?.availableEditors.includes("file-manager") === true;
+            if (canReveal && group.workspaceRoot) {
+              const res = await openInEditor({
+                environmentId: group.environmentId,
+                input: { cwd: group.workspaceRoot, editor: "file-manager" },
+              });
+              if (res._tag === "Success") return;
+            }
+            if (group.workspaceRoot) {
+              copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
+              toastManager.add(
+                stackedThreadToast({
+                  type: "info",
+                  title: gt("Folder path copied"),
+                  description: group.workspaceRoot,
+                }),
+              );
+            }
             return;
+          }
           case "pin":
           case "unpin":
             setProjectGroupPinned(group, clicked.value === "pin");
@@ -1408,6 +1477,75 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "project-settings":
             openProjectSettings(group);
             return;
+          case "archive-all": {
+            const confirmed = await settlePromise(() =>
+              api.dialogs.confirm(
+                gt('Close and archive all {count} threads in "{title}"?', {
+                  count: groupThreads.length,
+                  title: group.displayName,
+                }),
+              ),
+            );
+            if (confirmed._tag === "Failure" || !confirmed.value) return;
+            let archivedCount = 0;
+            let failedCount = 0;
+            for (const thread of groupThreads) {
+              const res = await archiveThread(scopeThreadRef(thread.environmentId, thread.id));
+              if (res._tag === "Success") archivedCount += 1;
+              else if (!isAtomCommandInterrupted(res)) failedCount += 1;
+            }
+            toastManager.add(
+              stackedThreadToast({
+                type: failedCount > 0 ? "warning" : "success",
+                title:
+                  failedCount > 0
+                    ? gt("Archived {archived} threads ({failed} failed)", {
+                        archived: archivedCount,
+                        failed: failedCount,
+                      })
+                    : gt("Archived {count} threads in {title}", {
+                        count: archivedCount,
+                        title: group.displayName,
+                      }),
+              }),
+            );
+            return;
+          }
+          case "remove-project": {
+            const confirmed = await settlePromise(() =>
+              api.dialogs.confirm(
+                [
+                  gt('Remove group "{title}"?', { title: group.displayName }),
+                  gt("Local files on disk will not be deleted."),
+                ].join("\n"),
+                { variant: "destructive" },
+              ),
+            );
+            if (confirmed._tag === "Failure" || !confirmed.value) return;
+            const draftStore = useComposerDraftStore.getState();
+            for (const member of group.memberProjects) {
+              const res = await deleteProject({
+                environmentId: member.environmentId,
+                input: { projectId: member.id, force: true },
+              });
+              if (res._tag === "Failure" && !isAtomCommandInterrupted(res)) {
+                const err = squashAtomCommandFailure(res);
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: gt('Failed to remove "{title}"', { title: member.title }),
+                    description: thrownErrorMessage(err, m) ?? gt("An error occurred."),
+                  }),
+                );
+                return;
+              }
+              const projectRef = scopeProjectRef(member.environmentId, member.id);
+              const projectDraft = draftStore.getDraftThreadByProjectRef(projectRef);
+              if (projectDraft) draftStore.clearDraftThread(projectDraft.draftId);
+              draftStore.clearProjectDraftThreadId(projectRef);
+            }
+            return;
+          }
         }
       })();
     },
@@ -3207,10 +3345,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   />
                 ) : null
               }
-              filtered={environmentScopeId !== null || projectScopeKeys.length > 0}
+              filtered={
+                environmentScopeId !== null || (!compactGroupsMode && projectScopeKeys.length > 0)
+              }
               onClear={clearListFilters}
               projectFilter={
-                projectGroups.length === 0 ? null : (
+                compactGroupsMode || projectGroups.length === 0 ? null : (
                   <Combobox
                     items={projectScopeItems}
                     filteredItems={filteredProjectScopeItems}
@@ -3516,6 +3656,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {!isSearchingThreads &&
           !hasProjectFolders &&
+          !(compactGroupsMode && projects.length > 0) &&
           visibleDraftSessionCount === 0 &&
           pinnedThreads.length +
             activeThreads.length +
@@ -3622,25 +3763,32 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         section: SidebarSection,
                         // The tree row of the project folder this row sits in.
                         folderRow?: string,
+                        opts?: { keyPrefix?: string; minimal?: boolean },
                       ) => {
                         const threadKey = scopedThreadKey(
                           scopeThreadRef(thread.environmentId, thread.id),
                         );
+                        const rowKey = opts?.keyPrefix
+                          ? `${opts.keyPrefix}:${threadKey}`
+                          : threadKey;
                         const isCard =
                           section === "active" || section === "pinned" || section === "working";
-                        const rowVariant = folderRow
-                          ? folderRowsMultiline
-                            ? "folder-multiline"
-                            : "folder"
-                          : isCard
-                            ? "card"
-                            : "slim";
+                        const rowVariant = opts?.minimal
+                          ? "minimal"
+                          : folderRow
+                            ? folderRowsMultiline
+                              ? "folder-multiline"
+                              : "folder"
+                            : isCard
+                              ? "card"
+                              : "slim";
                         return (
                           <SortableThreadRow
-                            key={threadKey}
-                            sortableId={threadKey}
+                            key={rowKey}
+                            sortableId={rowKey}
                             contextDrag={isContextDrag}
                             sortableDisabled={
+                              opts?.minimal === true ||
                               renamingThreadKey === threadKey ||
                               !draggableThreadKeys.has(threadKey) ||
                               optimisticDrop !== null
@@ -3751,6 +3899,200 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onDraftContextMenu={handleDraftContextMenu}
                         />,
                       ];
+                      if (compactGroupsMode) {
+                        const recentSlice = buildCompactRecentSlice({
+                          pinnedThreads,
+                          activeThreads,
+                          settledThreads,
+                          expanded: recentExpanded,
+                        });
+                        const visibleGroupList = projectGroupsInEnvironment(
+                          scopeGroups,
+                          environmentScopeId,
+                        );
+                        const groupBuckets = groupAllThreadsIntoCompactGroups(
+                          visibleGroupList,
+                          searchableThreads,
+                        );
+                        const allGroupExpansionKeys = groupBuckets.flatMap((bucket) =>
+                          sidebarFolderExpansionKeys(bucket.group),
+                        );
+                        const allGroupsCollapsed =
+                          groupBuckets.length > 0 &&
+                          groupBuckets.every(
+                            (bucket) =>
+                              !resolveProjectExpanded(
+                                projectExpandedById,
+                                sidebarFolderExpansionKeys(bucket.group),
+                              ),
+                          );
+                        items.push(
+                          <li
+                            key="compact-recent-header"
+                            data-testid="sidebar-recent-header"
+                            className="mt-1 mb-0.5 flex list-none items-center justify-between px-1.5"
+                          >
+                            <button
+                              type="button"
+                              aria-expanded={!recentSectionCollapsed}
+                              onClick={() => setRecentSectionCollapsed((v) => !v)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-sm py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            >
+                              <span>{uiLabel("最近", gt("Recent"))}</span>
+                              <ChevronDownIcon
+                                aria-hidden
+                                className={cn(
+                                  "size-3.5 transition-transform",
+                                  recentSectionCollapsed && "-rotate-90",
+                                )}
+                              />
+                            </button>
+                            {recentSectionCollapsed && recentSlice.totalCount > 0 ? (
+                              <span className="text-2xs tabular-nums text-sidebar-muted-foreground">
+                                {recentSlice.totalCount}
+                              </span>
+                            ) : null}
+                          </li>,
+                        );
+                        if (!recentSectionCollapsed) {
+                          for (const thread of recentSlice.visibleThreads) {
+                            const key = scopedThreadKey(
+                              scopeThreadRef(thread.environmentId, thread.id),
+                            );
+                            const sec = sectionByThreadKey.get(key) ?? "active";
+                            items.push(
+                              renderThreadRow(thread, sec, undefined, {
+                                keyPrefix: "recent",
+                                minimal: true,
+                              }),
+                            );
+                          }
+                          if (recentSlice.canToggle) {
+                            items.push(
+                              <li key="compact-recent-toggle" className="list-none">
+                                <button
+                                  type="button"
+                                  data-testid="sidebar-recent-toggle"
+                                  onClick={() => setRecentExpanded((v) => !v)}
+                                  className="flex h-7.5 w-full cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                                >
+                                  {recentExpanded
+                                    ? uiLabel("收起", gt("Show less"))
+                                    : isZhLocale
+                                      ? gt("查看更多 ({count})", {
+                                          count: recentSlice.hiddenCount,
+                                        })
+                                      : gt("Show more ({count})", {
+                                          count: recentSlice.hiddenCount,
+                                        })}
+                                </button>
+                              </li>,
+                            );
+                          }
+                        }
+
+                        items.push(
+                          <li
+                            key="compact-groups-header"
+                            data-testid="sidebar-groups-header"
+                            className="mt-3 mb-0.5 flex list-none items-center justify-between border-t border-sidebar-border/60 px-1.5 pt-2.5"
+                          >
+                            <button
+                              type="button"
+                              aria-expanded={!groupsSectionCollapsed}
+                              onClick={() => setGroupsSectionCollapsed((v) => !v)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-sm py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            >
+                              <span>{uiLabel("分组", gt("Groups"))}</span>
+                              <ChevronDownIcon
+                                aria-hidden
+                                className={cn(
+                                  "size-3.5 transition-transform",
+                                  groupsSectionCollapsed && "-rotate-90",
+                                )}
+                              />
+                            </button>
+                            <span className="flex items-center gap-0.5">
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost-muted"
+                                aria-label={uiLabel("添加分组", gt("Add group"))}
+                                title={uiLabel("添加分组", gt("Add group"))}
+                                onClick={openAddProjectCommandPalette}
+                              >
+                                <FolderPlusIcon aria-hidden className="size-3.5" />
+                              </Button>
+                              {groupBuckets.length > 0 ? (
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost-muted"
+                                  aria-label={
+                                    allGroupsCollapsed
+                                      ? uiLabel("展开所有分组", gt("Expand all groups"))
+                                      : uiLabel("折叠所有分组", gt("Collapse all groups"))
+                                  }
+                                  title={
+                                    allGroupsCollapsed
+                                      ? uiLabel("展开所有分组", gt("Expand all groups"))
+                                      : uiLabel("折叠所有分组", gt("Collapse all groups"))
+                                  }
+                                  onClick={() => {
+                                    if (allGroupExpansionKeys.length > 0) {
+                                      setProjectExpanded(allGroupExpansionKeys, allGroupsCollapsed);
+                                    }
+                                  }}
+                                >
+                                  {allGroupsCollapsed ? (
+                                    <ChevronsUpDownIcon aria-hidden className="size-3.5" />
+                                  ) : (
+                                    <ChevronsDownUpIcon aria-hidden className="size-3.5" />
+                                  )}
+                                </Button>
+                              ) : null}
+                            </span>
+                          </li>,
+                        );
+                        if (!groupsSectionCollapsed) {
+                          for (const bucket of groupBuckets) {
+                            const keys = sidebarFolderExpansionKeys(bucket.group);
+                            const collapsed = !resolveProjectExpanded(projectExpandedById, keys);
+                            const folderRowId = sidebarFolderRowId(bucket.group.projectKey);
+                            items.push(
+                              <SidebarProjectFolderHeader
+                                key={`compact-group:${bucket.group.projectKey}`}
+                                group={bucket.group}
+                                compact
+                                collapsed={collapsed}
+                                hiddenThreads={collapsed ? bucket.threads : []}
+                                totalThreadCount={bucket.threads.length}
+                                showEnvironment={
+                                  showProjectEnvironments && environmentScopeId === null
+                                }
+                                onToggle={toggleProjectFolder}
+                                onNewThread={startThreadInProjectFolder}
+                                onContextMenu={handleProjectFolderContextMenu}
+                              />,
+                            );
+                            if (!collapsed) {
+                              for (const thread of bucket.threads) {
+                                const tKey = scopedThreadKey(
+                                  scopeThreadRef(thread.environmentId, thread.id),
+                                );
+                                const sec = sectionByThreadKey.get(tKey) ?? "active";
+                                items.push(
+                                  renderThreadRow(thread, sec, folderRowId, {
+                                    keyPrefix: `group:${bucket.group.projectKey}`,
+                                    minimal: true,
+                                  }),
+                                );
+                              }
+                            }
+                          }
+                        }
+                        return items;
+                      }
                       for (const item of sidebarListItems) {
                         if (item.kind === "thread") {
                           // Folders draw active rows in their own place below.
@@ -3903,7 +4245,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       }
                       return items;
                     })()}
-                    {settledShelfExpanded && hiddenSettledCount > 0 ? (
+                    {!compactGroupsMode && settledShelfExpanded && hiddenSettledCount > 0 ? (
                       <li className="list-none">
                         <button
                           type="button"
