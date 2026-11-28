@@ -1,4 +1,8 @@
-import type { DraftId } from "~/composerDraftStore";
+import {
+  composerDraftHasUserContent,
+  type DraftId,
+  useComposerDraftStore,
+} from "~/composerDraftStore";
 import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -12,6 +16,10 @@ import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useScratchProject } from "~/hooks/useScratchProject";
 import { moveDraftToProject } from "~/lib/moveDraftToProject";
+import {
+  isUnassignedGroupProjectId,
+  UNASSIGNED_GROUP_PROJECT_ID,
+} from "~/lib/unassignedGroupDraft";
 import { cn } from "~/lib/utils";
 import { buildSidebarProjectPickerEntries } from "~/sidebarProjectGrouping";
 import { useProjects } from "~/state/entities";
@@ -96,8 +104,15 @@ export function DraftGroupSelector({
   const isScratch =
     activeProject !== null &&
     isScratchProject(activeProject, scratchWorkspaceRootFor(activeProject.environmentId));
-  const hasSelectedGroup = !isScratch && (activeGroup !== null || activeProjectTitle !== null);
-  const scratchTargetEnvId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
+  const isUnassigned = isUnassignedGroupProjectId(activeProjectRef?.projectId);
+  const hasSelectedGroup =
+    !isScratch && !isUnassigned && (activeGroup !== null || activeProjectTitle !== null);
+  const preferredEnvId = activeProjectRef?.environmentId ?? null;
+  const scratchTargetEnvId =
+    preferredEnvId !== null && scratchWorkspaceRootFor(preferredEnvId) !== null
+      ? preferredEnvId
+      : scratchEnvironmentId(preferredEnvId);
+  const clearTargetEnvId = preferredEnvId ?? scratchTargetEnvId;
   const hasMultipleMachines = environments.length > 1;
 
   const items: readonly GroupPickerItem[] = useOrderWhileOpen(
@@ -152,14 +167,28 @@ export function DraftGroupSelector({
 
   const handleClearGroup = () => {
     setOpen(false);
-    if (scratchTargetEnvId === null || isScratch) return;
-    void openScratchProject(scratchTargetEnvId).then((scratchProject) => {
-      if (!scratchProject) return;
-      if (draftId && moveDraftToProject(draftId, scratchProject)) {
-        return;
-      }
-      void openProjectDraft(scopeProjectRef(scratchProject.environmentId, scratchProject.id));
-    });
+    if (isScratch || isUnassigned || clearTargetEnvId === null) return;
+    if (scratchTargetEnvId !== null && scratchTargetEnvId === clearTargetEnvId) {
+      void openScratchProject(scratchTargetEnvId).then((scratchProject) => {
+        if (!scratchProject) return;
+        if (draftId && moveDraftToProject(draftId, scratchProject)) {
+          return;
+        }
+        void openProjectDraft(scopeProjectRef(scratchProject.environmentId, scratchProject.id));
+      });
+      return;
+    }
+    const unassignedRef = scopeProjectRef(clearTargetEnvId, UNASSIGNED_GROUP_PROJECT_ID);
+    const store = useComposerDraftStore.getState();
+    if (
+      draftId &&
+      composerDraftHasUserContent(store.getComposerDraft(draftId)) &&
+      store.getDraftSession(draftId)?.promotedTo == null
+    ) {
+      store.setLogicalProjectDraftThreadId(scopedProjectKey(unassignedRef), unassignedRef, draftId);
+      return;
+    }
+    void openProjectDraft(unassignedRef);
   };
 
   return (
@@ -274,7 +303,7 @@ export function DraftGroupSelector({
             <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             <span>{uiLabel("选择本地文件夹", gt("Choose local folder"))}</span>
           </button>
-          {hasSelectedGroup && scratchTargetEnvId !== null ? (
+          {hasSelectedGroup && clearTargetEnvId !== null ? (
             <button
               type="button"
               data-testid="draft-group-action-clear"

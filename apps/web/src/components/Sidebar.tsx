@@ -134,6 +134,7 @@ import {
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
+import { UNASSIGNED_GROUP_PROJECT_ID } from "../lib/unassignedGroupDraft";
 import { openCreateGroupDialog } from "./CreateGroupDialog";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
@@ -3283,12 +3284,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const handleCompactNewThreadClick = () => {
     if (isMobile) setOpenMobile(false);
     const preferredEnvId = resolveCurrentDeviceEnvironmentId();
-    const targetScratchEnvId =
-      preferredEnvId !== null && scratchWorkspaceRootFor(preferredEnvId) !== null
-        ? preferredEnvId
-        : scratchEnvironmentId(preferredEnvId);
-    if (targetScratchEnvId !== null) {
-      void startScratchThread(targetScratchEnvId);
+    if (preferredEnvId !== null) {
+      if (scratchWorkspaceRootFor(preferredEnvId) !== null) {
+        void startScratchThread(preferredEnvId);
+        return;
+      }
+      void handleNewThread(scopeProjectRef(preferredEnvId, UNASSIGNED_GROUP_PROJECT_ID));
+      return;
+    }
+    const fallbackScratchEnvId = scratchEnvironmentId(null);
+    if (fallbackScratchEnvId !== null) {
+      void startScratchThread(fallbackScratchEnvId);
       return;
     }
     openCommandPalette({ open: "new-thread-in" });
@@ -3379,10 +3385,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <button
                   type="button"
                   data-testid="sidebar-new-thread-btn"
-                  disabled={
-                    projects.length === 0 &&
-                    scratchEnvironmentId(resolveCurrentDeviceEnvironmentId()) === null
-                  }
+                  disabled={connectedEnvironmentIds.length === 0 && projects.length === 0}
                   onClick={handleCompactNewThreadClick}
                   className="flex h-8 w-full cursor-pointer items-center justify-center rounded-md border border-sidebar-border/80 bg-background/70 px-3 text-xs font-medium text-sidebar-foreground transition-colors outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
                 >

@@ -507,7 +507,7 @@ export function DraftHeroHeadline({
         </DraftHeroProjectHeading>
       ) : (
         <h1 className="w-full text-center font-normal text-2xl text-foreground tracking-tight sm:text-3xl">
-          {isScratchDraft ? (
+          {isScratchDraft || compactGroupsMode ? (
             <T>What should we work on?</T>
           ) : canChooseProject ? (
             <T>
