@@ -1406,13 +1406,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
-              { id: "new-thread", label: gt("New thread") },
+              { id: "new-thread", label: gt("New thread"), icon: "message-square-plus" },
               {
                 id: "project-settings",
                 label: uiLabel("编辑分组", gt("Edit group")),
                 icon: "settings",
               },
-              { id: "open-folder", label: uiLabel("打开文件夹", gt("Open folder")) },
+              {
+                id: "open-folder",
+                label: uiLabel("打开文件夹", gt("Open folder")),
+                icon: "folder",
+              },
               ...(canPinProject(group)
                 ? [
                     group.pinned
@@ -1431,12 +1435,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       label: isZhLocale
                         ? gt("一键关闭所有会话 ({count})", { count: groupThreads.length })
                         : gt("Close all threads ({count})", { count: groupThreads.length }),
+                      icon: "archive",
                     },
                   ]
                 : []),
               {
                 id: "remove-project",
                 label: uiLabel("移除分组", gt("Remove group")),
+                icon: "trash",
                 destructive: true,
               },
             ],

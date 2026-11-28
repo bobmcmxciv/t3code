@@ -8,7 +8,11 @@ import { msg } from "gt-react";
 
 import { isWebUrl } from "./browser/webUrl";
 import { requestConfirmDialog } from "./confirmDialog";
-import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
+import {
+  attachContextMenuIconImages,
+  dismissContextMenu,
+  showContextMenuFallback,
+} from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
 import { m } from "./i18n/messages";
 
@@ -55,7 +59,12 @@ export function createLocalApi(): LocalApi {
         source?: ContextMenuSource,
       ): Promise<T | null> => {
         if (window.desktopBridge) {
-          return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
+          const itemsWithIcons = await attachContextMenuIconImages(items);
+          return window.desktopBridge.showContextMenu(
+            itemsWithIcons,
+            position,
+            source,
+          ) as Promise<T | null>;
         }
         return showContextMenuFallback(items, position, source);
       },

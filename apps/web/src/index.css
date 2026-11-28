@@ -128,7 +128,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-titlebar-control-size: 1.75rem;
   --workspace-titlebar-control-gap: 0.75rem;
   --workspace-titlebar-scroll-fade-height: 1.5rem;
-  --chat-content-max-width: 46rem;
+  --chat-content-max-width: 100%;
   --html-preview-max-width: var(--chat-content-max-width);
   --thread-details-panel-width: 17.5rem;
   /* The prompt on phones: iOS zooms into any input under 16px on focus. */
@@ -141,6 +141,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
   @variant sm {
     --workspace-gutter: 1.25rem;
+    --chat-content-max-width: 70%;
   }
 
   @variant dark {
@@ -2377,6 +2378,12 @@ code {
 
 /* Chat width setting. Comfortable keeps the default --chat-content-max-width,
    which sizes the timeline lane, the composer, and ChatCanvas's width probe. */
+@media (min-width: 640px) {
+  :root:not([data-chat-width="wide"]):not([data-chat-width="full"]) [data-chat-canvas] {
+    --chat-content-max-width: min(100%, calc(var(--chat-canvas-width, 100%) * 0.7));
+  }
+}
+
 :root[data-chat-width="wide"] {
   --chat-content-max-width: 72rem;
 }

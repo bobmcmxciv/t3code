@@ -199,6 +199,92 @@ function createIconElement(name: string, tone: "neutral" | "destructive"): SVGSV
   return svg;
 }
 
+const menuIconPngCache = new Map<string, string>();
+
+async function renderIconToPngDataUrl(name: string, strokeColor: string): Promise<string | null> {
+  const paths = ICON_PATHS[name];
+  if (!paths || typeof document === "undefined" || typeof Image === "undefined") {
+    return null;
+  }
+  const cacheKey = `${name}:${strokeColor}`;
+  const cached = menuIconPngCache.get(cacheKey);
+  if (cached) return cached;
+
+  const inner = paths
+    .map((node) => {
+      const attrs = Object.entries(node.attrs)
+        .map(([k, v]) => `${k}="${v}"`)
+        .join(" ");
+      return `<${node.tag} ${attrs} />`;
+    })
+    .join("");
+  const svgMarkup = `<svg xmlns="${SVG_NS}" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+  const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+
+  try {
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = 32;
+          canvas.height = 32;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, 32, 32);
+          resolve(canvas.toDataURL("image/png"));
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = svgUrl;
+    });
+    if (dataUrl) {
+      menuIconPngCache.set(cacheKey, dataUrl);
+    }
+    return dataUrl;
+  } catch {
+    return null;
+  }
+}
+
+export async function attachContextMenuIconImages<T extends string>(
+  items: readonly ContextMenuItem<T>[],
+): Promise<readonly ContextMenuItem<T>[]> {
+  if (typeof document === "undefined") return items;
+  const isDark = document.documentElement.classList.contains("dark");
+  const neutralColor = isDark ? "#e5e5e7" : "#1c1c1e";
+  const destructiveColor = isDark ? "#f87171" : "#dc2626";
+
+  const mapItem = async (item: ContextMenuItem<T>): Promise<ContextMenuItem<T>> => {
+    const children = item.children
+      ? await Promise.all(item.children.map((child) => mapItem(child)))
+      : undefined;
+    let iconImage = item.iconImage;
+    if (!iconImage && item.icon) {
+      const rendered = await renderIconToPngDataUrl(
+        item.icon,
+        item.destructive ? destructiveColor : neutralColor,
+      );
+      if (rendered) iconImage = rendered;
+    }
+    if (iconImage === item.iconImage && children === undefined) {
+      return item;
+    }
+    return {
+      ...item,
+      ...(iconImage !== undefined ? { iconImage } : {}),
+      ...(children !== undefined ? { children } : {}),
+    };
+  };
+
+  return Promise.all(items.map((item) => mapItem(item)));
+}
+
 function clampMenuPosition(menu: HTMLDivElement, preferredLeft: number, preferredTop: number) {
   const rect = menu.getBoundingClientRect();
   const left = Math.min(

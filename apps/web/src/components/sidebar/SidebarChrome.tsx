@@ -3,8 +3,10 @@ import {
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
   LayoutGridIcon,
+  MoonIcon,
   SearchIcon,
   SettingsIcon,
+  SunIcon,
 } from "lucide-react";
 import { resolveCompanionPortalUrl } from "@t3tools/shared/companionSubscriptions";
 import type { ReactNode } from "react";
@@ -14,6 +16,7 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useTheme } from "../../hooks/useTheme";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -64,6 +67,11 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
+  const sidebarToggleShortcutLabel = shortcutLabelForCommand(keybindings, "sidebar.toggle", {
+    context: { usagePageOpen },
+  });
   const gt = useGT();
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
@@ -110,28 +118,47 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           </div>
         ) : null}
       </div>
-      {compactGroupsMode && onToggleSearch ? (
+      {compactGroupsMode ? (
         <div className="relative z-10 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+          {onToggleSearch ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant={
+                      searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
+                    }
+                    data-testid="sidebar-search-toggle"
+                    aria-label={gt("Search threads")}
+                    aria-pressed={searchActive}
+                    className="size-7"
+                    onClick={onToggleSearch}
+                  />
+                }
+              >
+                <SearchIcon className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{gt("Search threads")}</TooltipPopup>
+            </Tooltip>
+          ) : null}
           <Tooltip>
             <TooltipTrigger
               render={
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant={
-                    searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
-                  }
-                  data-testid="sidebar-search-toggle"
-                  aria-label={gt("Search threads")}
-                  aria-pressed={searchActive}
-                  className="size-7"
-                  onClick={onToggleSearch}
+                <SidebarTrigger
+                  variant={backdropVariant ? "media-navigation" : "ghost"}
+                  data-testid="sidebar-collapse-toggle"
+                  className="hidden size-7 md:inline-flex"
+                  aria-label={gt("Toggle main sidebar")}
                 />
               }
-            >
-              <SearchIcon className="size-3.5" aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">{gt("Search threads")}</TooltipPopup>
+            />
+            <TooltipPopup side="bottom">
+              {sidebarToggleShortcutLabel
+                ? gt("Toggle main sidebar ({shortcut})", { shortcut: sidebarToggleShortcutLabel })
+                : gt("Toggle main sidebar")}
+            </TooltipPopup>
           </Tooltip>
         </div>
       ) : null}
@@ -161,11 +188,18 @@ export function SidebarBrandWidthProbe({
       className="pointer-events-none invisible fixed top-0 left-0 flex w-max border-r border-transparent pr-3"
       ref={observeWidth}
     >
-      <div className="ml-[var(--workspace-titlebar-content-left)] flex items-center gap-2">
+      <div
+        className={cn(
+          "flex items-center gap-2",
+          compactGroupsMode
+            ? "ml-[var(--workspace-controls-left)]"
+            : "ml-[var(--workspace-titlebar-content-left)]",
+        )}
+      >
         {compactGroupsMode ? (
           <>
             <BobuddyBrandMark />
-            <div className="w-[var(--workspace-titlebar-control-size)]" />
+            <div className="w-[calc(2*var(--workspace-titlebar-control-size)+0.5rem)]" />
           </>
         ) : (
           <>
@@ -236,7 +270,10 @@ function SidebarBrand({
       aria-label={compactGroupsMode ? gt("BOBuddy home") : gt("T3 Code home")}
       data-testid={compactGroupsMode ? "sidebar-brand-bobuddy" : undefined}
       className={cn(
-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+        "relative z-10 hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+        compactGroupsMode
+          ? "ml-[var(--workspace-controls-left)]"
+          : "ml-[var(--workspace-titlebar-content-left)]",
         onBackdrop ? "text-white" : "text-foreground",
       )}
       to="/"
@@ -280,17 +317,24 @@ function SidebarUtilityItem({
   icon,
   label,
   onClick,
+  testId,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
+  testId?: string;
 }) {
   return (
     <SidebarMenuItem className="shrink-0">
       <Tooltip>
         <TooltipTrigger
           render={
-            <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+            <SidebarMenuButton
+              aria-label={label}
+              data-testid={testId}
+              onClick={onClick}
+              size="icon"
+            >
               {icon}
             </SidebarMenuButton>
           }
@@ -305,6 +349,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
+  const { resolvedTheme, setAppearanceMode } = useTheme();
   const { isMobile, setOpenMobile } = useSidebar();
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
@@ -398,6 +443,16 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleWorkbenchClick}
             />
           ) : null}
+          <SidebarUtilityItem
+            icon={resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
+            label={
+              resolvedTheme === "dark"
+                ? gt("Switch to light appearance")
+                : gt("Switch to dark appearance")
+            }
+            onClick={() => setAppearanceMode(resolvedTheme === "dark" ? "light" : "dark")}
+            testId="sidebar-theme-toggle"
+          />
         </>
       )}
       <SidebarThreadUndoNotice />
