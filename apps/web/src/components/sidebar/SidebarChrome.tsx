@@ -13,7 +13,7 @@ import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
-import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -110,43 +110,29 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           </div>
         ) : null}
       </div>
-      {compactGroupsMode ? (
+      {compactGroupsMode && onToggleSearch ? (
         <div className="relative z-10 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
           <Tooltip>
             <TooltipTrigger
               render={
-                <SidebarTrigger
-                  variant={backdropVariant ? "media-navigation" : "ghost"}
-                  className="hidden size-7 md:inline-flex"
-                  aria-label={gt("Collapse sidebar")}
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant={
+                    searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
+                  }
+                  data-testid="sidebar-search-toggle"
+                  aria-label={gt("Search threads")}
+                  aria-pressed={searchActive}
+                  className="size-7"
+                  onClick={onToggleSearch}
                 />
               }
-            />
-            <TooltipPopup side="bottom">{gt("Collapse sidebar (⌘B)")}</TooltipPopup>
+            >
+              <SearchIcon className="size-3.5" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{gt("Search threads")}</TooltipPopup>
           </Tooltip>
-          {onToggleSearch ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant={
-                      searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
-                    }
-                    data-testid="sidebar-search-toggle"
-                    aria-label={gt("Search threads")}
-                    aria-pressed={searchActive}
-                    className="size-7"
-                    onClick={onToggleSearch}
-                  />
-                }
-              >
-                <SearchIcon className="size-3.5" aria-hidden="true" />
-              </TooltipTrigger>
-              <TooltipPopup side="bottom">{gt("Search threads")}</TooltipPopup>
-            </Tooltip>
-          ) : null}
         </div>
       ) : null}
     </div>
@@ -160,6 +146,9 @@ export function SidebarBrandWidthProbe({
   isElectron: boolean;
   onWidthChange: (width: number) => void;
 }) {
+  const compactGroupsMode = useClientSettings(
+    (s) => !s.boringSidebarEnabled && s.compactGroupsSidebarEnabled,
+  );
   const observeWidth = (probe: HTMLDivElement) => {
     return observeResize(probe, ([entry]) => {
       if (entry) onWidthChange(entry.borderBoxSize[0]?.inlineSize ?? probe.offsetWidth);
@@ -172,9 +161,20 @@ export function SidebarBrandWidthProbe({
       className="pointer-events-none invisible fixed top-0 left-0 flex w-max border-r border-transparent pr-3"
       ref={observeWidth}
     >
-      <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
-        <SidebarBrandMark onBackdrop={false} />
-        {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
+      <div className="ml-[var(--workspace-titlebar-content-left)] flex items-center gap-2">
+        {compactGroupsMode ? (
+          <>
+            <BobuddyBrandMark />
+            <div className="w-[var(--workspace-titlebar-control-size)]" />
+          </>
+        ) : (
+          <>
+            <SidebarBrandMark onBackdrop={false} />
+            {isElectron ? (
+              <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" />
+            ) : null}
+          </>
+        )}
       </div>
     </div>
   );
@@ -236,25 +236,26 @@ function SidebarBrand({
       aria-label={compactGroupsMode ? gt("BOBuddy home") : gt("T3 Code home")}
       data-testid={compactGroupsMode ? "sidebar-brand-bobuddy" : undefined}
       className={cn(
-        "relative z-10 hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
-        compactGroupsMode ? "ml-3" : "ml-[var(--workspace-titlebar-content-left)]",
+        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",
       )}
       to="/"
     >
-      {compactGroupsMode ? (
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold tracking-tight">
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-          <span>{"BOBuddy"}</span>
-          <span className="rounded bg-primary/12 px-1 py-0.5 text-3xs leading-none font-medium text-primary">
-            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- release channel tag */}
-            {"Beta"}
-          </span>
-        </span>
-      ) : (
-        <SidebarBrandMark onBackdrop={onBackdrop} />
-      )}
+      {compactGroupsMode ? <BobuddyBrandMark /> : <SidebarBrandMark onBackdrop={onBackdrop} />}
     </Link>
+  );
+}
+
+function BobuddyBrandMark() {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold tracking-tight">
+      {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+      <span>{"BOBuddy"}</span>
+      <span className="rounded bg-primary/12 px-1 py-0.5 text-3xs leading-none font-medium text-primary">
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- release channel tag */}
+        {"Beta"}
+      </span>
+    </span>
   );
 }
 
