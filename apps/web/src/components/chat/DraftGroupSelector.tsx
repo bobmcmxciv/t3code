@@ -4,7 +4,7 @@ import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/envir
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { T, useGT, useLocale } from "gt-react";
-import { ChevronDownIcon, FolderIcon, FolderPlusIcon } from "lucide-react";
+import { CheckIcon, ChevronUpIcon, FolderIcon, FolderPlusIcon, FolderXIcon } from "lucide-react";
 import { useState } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
@@ -17,6 +17,7 @@ import { buildSidebarProjectPickerEntries } from "~/sidebarProjectGrouping";
 import { useProjects } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import { useSortedProjectGroups } from "../CommandPaletteLookups";
+import { openCreateGroupDialog } from "../CreateGroupDialog";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import {
   Combobox,
@@ -28,8 +29,6 @@ import {
   ComboboxTrigger,
   useComboboxFilter,
 } from "../ui/combobox";
-
-const ADD_GROUP_VALUE = "__add-group__";
 
 interface GroupPickerItem {
   readonly value: string;
@@ -48,9 +47,10 @@ export function DraftGroupSelector({
   const gt = useGT();
   const locale = useLocale();
   const isZhLocale = locale.toLowerCase().startsWith("zh");
+  const uiLabel = (zh: string, en: string) => (isZhLocale ? zh : en);
   const projects = useProjects();
   const { environments } = useEnvironments();
-  const { scratchWorkspaceRootFor } = useScratchProject();
+  const { scratchEnvironmentId, scratchWorkspaceRootFor, openScratchProject } = useScratchProject();
   const openProjectDraft = useNewThreadHandler();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -96,16 +96,15 @@ export function DraftGroupSelector({
   const isScratch =
     activeProject !== null &&
     isScratchProject(activeProject, scratchWorkspaceRootFor(activeProject.environmentId));
+  const hasSelectedGroup = !isScratch && (activeGroup !== null || activeProjectTitle !== null);
+  const scratchTargetEnvId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
   const hasMultipleMachines = environments.length > 1;
 
   const items: readonly GroupPickerItem[] = useOrderWhileOpen(
-    [
-      ...entries.map(({ group }) => ({
-        value: group.projectKey,
-        label: group.displayName,
-      })),
-      { value: ADD_GROUP_VALUE, label: isZhLocale ? gt("添加分组") : gt("Add group") },
-    ],
+    entries.map(({ group }) => ({
+      value: group.projectKey,
+      label: group.displayName,
+    })),
     (item) => item.value,
     open,
   );
@@ -114,7 +113,6 @@ export function DraftGroupSelector({
     trimmedQuery.length === 0
       ? items
       : items.filter((item) => {
-          if (item.value === ADD_GROUP_VALUE) return false;
           if (filter.contains(item, trimmedQuery, (candidate) => candidate.label)) return true;
           const entry = entryByKey.get(item.value);
           if (!entry) return false;
@@ -132,15 +130,37 @@ export function DraftGroupSelector({
         });
 
   const selectedItem =
-    !isScratch && activeGroup
+    hasSelectedGroup && activeGroup
       ? (items.find((i) => i.value === activeGroup.projectKey) ?? null)
       : null;
-  const triggerLabel =
-    !isScratch && activeProjectTitle
-      ? activeProjectTitle
-      : isZhLocale
-        ? gt("选择分组")
-        : gt("Select group");
+  const triggerLabel = hasSelectedGroup
+    ? (activeGroup?.displayName ?? activeProjectTitle ?? uiLabel("选择分组", gt("Select group")))
+    : uiLabel("选择分组", gt("Select group"));
+
+  const handleCreateGroup = () => {
+    setOpen(false);
+    openCreateGroupDialog({
+      environmentId: activeProjectRef?.environmentId ?? null,
+      draftId,
+    });
+  };
+
+  const handleChooseLocalFolder = () => {
+    setOpen(false);
+    openCommandPalette({ open: "add-project", draftId });
+  };
+
+  const handleClearGroup = () => {
+    setOpen(false);
+    if (scratchTargetEnvId === null || isScratch) return;
+    void openScratchProject(scratchTargetEnvId).then((scratchProject) => {
+      if (!scratchProject) return;
+      if (draftId && moveDraftToProject(draftId, scratchProject)) {
+        return;
+      }
+      void openProjectDraft(scopeProjectRef(scratchProject.environmentId, scratchProject.id));
+    });
+  };
 
   return (
     <Combobox
@@ -158,10 +178,6 @@ export function DraftGroupSelector({
       onValueChange={(item) => {
         if (!item) return;
         setOpen(false);
-        if (item.value === ADD_GROUP_VALUE) {
-          openCommandPalette({ open: "add-project", draftId });
-          return;
-        }
         const entry = entryByKey.get(item.value);
         if (!entry) return;
         const target = entry.targetProject;
@@ -183,20 +199,28 @@ export function DraftGroupSelector({
           <button
             type="button"
             data-testid="draft-group-selector"
-            aria-label={isZhLocale ? gt("选择分组") : gt("Select group")}
+            data-has-group={hasSelectedGroup ? "true" : "false"}
+            aria-label={uiLabel("选择分组", gt("Select group"))}
             className={cn(
-              "inline-flex h-7 min-w-36 max-w-60 cursor-pointer items-center justify-between gap-2 rounded-md border border-border/80 bg-background px-2.5 text-xs text-foreground shadow-2xs transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "inline-flex h-7 max-w-60 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             )}
           />
         }
       >
-        <span className="truncate">{triggerLabel}</span>
-        <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate font-medium">{triggerLabel}</span>
+        <ChevronUpIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform",
+            open && "rotate-180",
+          )}
+        />
       </ComboboxTrigger>
-      <ComboboxPopup align="start" className="w-72 overflow-hidden">
+      <ComboboxPopup align="start" side="top" className="w-72 overflow-hidden">
         <ComboboxSearchInput
-          aria-label={isZhLocale ? gt("搜索分组") : gt("Search groups")}
-          placeholder={isZhLocale ? gt("搜索分组...") : gt("Search groups...")}
+          aria-label={uiLabel("搜索分组", gt("Search groups"))}
+          placeholder={uiLabel("搜索分组", gt("Search groups"))}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -206,16 +230,13 @@ export function DraftGroupSelector({
         <ComboboxList>
           {(item: GroupPickerItem) => {
             const entry = entryByKey.get(item.value);
+            const isSelected = selectedItem?.value === item.value;
             const envId = entry?.targetProject.environmentId ?? null;
             const envLabel = envId ? (environmentLabelById.get(envId) ?? null) : null;
             const machineKind = envId ? (environmentMachineById.get(envId) ?? "server") : "server";
             return (
               <ComboboxItem key={item.value} hideIndicator value={item}>
-                {item.value === ADD_GROUP_VALUE ? (
-                  <FolderPlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                )}
+                <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate text-sm">{item.label}</span>
                 {entry && hasMultipleMachines && envLabel ? (
                   <span className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5 text-2xs text-muted-foreground">
@@ -227,10 +248,44 @@ export function DraftGroupSelector({
                     <span className="truncate">{envLabel}</span>
                   </span>
                 ) : null}
+                {isSelected ? (
+                  <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success" />
+                ) : null}
               </ComboboxItem>
             );
           }}
         </ComboboxList>
+        <div data-testid="draft-group-actions" className="border-t border-border/60 p-1">
+          <button
+            type="button"
+            data-testid="draft-group-action-create"
+            onClick={handleCreateGroup}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
+          >
+            <FolderPlusIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span>{uiLabel("新建分组", gt("New group"))}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="draft-group-action-local-folder"
+            onClick={handleChooseLocalFolder}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
+          >
+            <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span>{uiLabel("选择本地文件夹", gt("Choose local folder"))}</span>
+          </button>
+          {hasSelectedGroup && scratchTargetEnvId !== null ? (
+            <button
+              type="button"
+              data-testid="draft-group-action-clear"
+              onClick={handleClearGroup}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
+            >
+              <FolderXIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>{uiLabel("不使用分组", gt("No group"))}</span>
+            </button>
+          ) : null}
+        </div>
       </ComboboxPopup>
     </Combobox>
   );

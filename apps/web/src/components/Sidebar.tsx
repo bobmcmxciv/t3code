@@ -133,6 +133,8 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useScratchProject } from "../hooks/useScratchProject";
+import { openCreateGroupDialog } from "./CreateGroupDialog";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -1050,6 +1052,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
+  const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread } = useScratchProject();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
@@ -3269,6 +3272,35 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
     : null;
 
+  const resolveCurrentDeviceEnvironmentId = () =>
+    environmentScopeId ??
+    newThreadContext.activeThread?.environmentId ??
+    newThreadContext.activeDraftThread?.environmentId ??
+    primaryEnvironmentId ??
+    connectedEnvironmentIds[0] ??
+    null;
+
+  const handleCompactNewThreadClick = () => {
+    if (isMobile) setOpenMobile(false);
+    const preferredEnvId = resolveCurrentDeviceEnvironmentId();
+    const targetScratchEnvId =
+      preferredEnvId !== null && scratchWorkspaceRootFor(preferredEnvId) !== null
+        ? preferredEnvId
+        : scratchEnvironmentId(preferredEnvId);
+    if (targetScratchEnvId !== null) {
+      void startScratchThread(targetScratchEnvId);
+      return;
+    }
+    openCommandPalette({ open: "new-thread-in" });
+  };
+
+  const handleOpenCreateGroupDialog = () => {
+    if (isMobile) setOpenMobile(false);
+    openCreateGroupDialog({
+      environmentId: resolveCurrentDeviceEnvironmentId(),
+    });
+  };
+
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
@@ -3347,8 +3379,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <button
                   type="button"
                   data-testid="sidebar-new-thread-btn"
-                  disabled={projects.length === 0}
-                  onClick={handleNewThreadClick}
+                  disabled={
+                    projects.length === 0 &&
+                    scratchEnvironmentId(resolveCurrentDeviceEnvironmentId()) === null
+                  }
+                  onClick={handleCompactNewThreadClick}
                   className="flex h-8 w-full cursor-pointer items-center justify-center rounded-md border border-sidebar-border/80 bg-background/70 px-3 text-xs font-medium text-sidebar-foreground transition-colors outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
                 >
                   {uiLabel("新建会话", gt("New thread"))}
@@ -4096,9 +4131,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 type="button"
                                 size="icon-xs"
                                 variant="ghost-muted"
+                                data-testid="sidebar-add-group-btn"
                                 aria-label={uiLabel("添加分组", gt("Add group"))}
                                 title={uiLabel("添加分组", gt("Add group"))}
-                                onClick={openAddProjectCommandPalette}
+                                onClick={handleOpenCreateGroupDialog}
                               >
                                 <FolderPlusIcon aria-hidden className="size-3.5" />
                               </Button>

@@ -3597,7 +3597,9 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
-              activeProject={activeProject ?? null}
+              activeProject={
+                compactGroupsMode && activeProjectIsScratch ? null : (activeProject ?? null)
+              }
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
@@ -4028,7 +4030,7 @@ export default function ChatView(props: ChatViewProps) {
                             {showComposerContextStrip && (
                               <div className="pointer-events-auto">
                                 {isCompactDraftHero ? (
-                                  <ComposerSurface.ContextStrip className="justify-between gap-2 pt-1.5 text-xs font-normal text-foreground/70 dark:text-muted-foreground">
+                                  <ComposerSurface.ContextStrip className="justify-start gap-3 pt-1.5 text-xs font-normal text-foreground/70 dark:text-muted-foreground">
                                     <DraftGroupSelector
                                       draftId={draftId}
                                       activeProjectRef={activeProjectRef}
