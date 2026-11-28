@@ -126,7 +126,7 @@ function CreateGroupDialog({ request }: { readonly request: CreateGroupDialogReq
       }}
     >
       <DialogPopup className="max-w-md" data-testid="create-group-dialog">
-        <form onSubmit={(event) => void handleSubmit(event)}>
+        <form className="contents" onSubmit={(event) => void handleSubmit(event)}>
           <DialogHeader>
             <DialogTitle>{uiLabel("新建分组", gt("New group"))}</DialogTitle>
           </DialogHeader>
