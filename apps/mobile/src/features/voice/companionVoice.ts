@@ -1,32 +1,91 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion G14 voice runtime for Mobile */
-import { DEFAULT_COMPANION_PUBLIC_ORIGIN } from "@t3tools/shared/companionSubscriptions";
+/* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion G14 + on-device Sherpa-ONNX voice runtime for Mobile */
+import { DEFAULT_COMPANION_PUBLIC_ORIGIN, resolveCompanionOrigin } from "@t3tools/shared/companionSubscriptions";
 import {
   cleanTextForVoiceSpeech,
+  DEFAULT_LOCAL_TTS_MODEL_ID,
+  DEFAULT_LOCAL_TTS_SPEAKER_ID,
+  DEFAULT_LOCAL_TTS_SPEED,
+  KOKORO_V1_1_DEFAULT_SPEAKERS,
   resolveCompanionVoiceApiUrl,
+  resolveHybridTtsOrder,
   splitTextIntoSpeechSentences,
   type CompanionVoiceAssistRequest,
   type CompanionVoiceAssistResponse,
   type CompanionVoiceCatalog,
   type CompanionVoiceEndpoint,
   type CompanionVoiceSummarizeResponse,
+  type LocalTtsEngineMode,
+  type LocalTtsModelDescriptor,
+  type LocalTtsSpeakerOption,
 } from "@t3tools/shared/companionVoice";
 import { createAudioPlayer, type AudioPlayer, type AudioStatus } from "expo-audio";
 import type { File as ExpoFile } from "expo-file-system";
 import { useSyncExternalStore } from "react";
 
-import { createAudioPlaybackSession, disposeAudioPlayer } from "../../lib/audioSession";
+import {
+  acquireAudioSession,
+  activateAudioSession,
+  createAudioPlaybackSession,
+  disposeAudioPlayer,
+  releaseAudioSession,
+} from "../../lib/audioSession";
+import {
+  getLocalTtsNativeModule,
+  type LocalTtsDownloadProgressEvent,
+  type LocalTtsModelStatus,
+} from "../../native/localTts";
 
 export type MobileG14SpeechStatus = "idle" | "summarizing" | "synthesizing" | "speaking" | "error";
+
+export interface LocalTtsPlaybackMetrics {
+  readonly firstChunkMs: number;
+  readonly durationMs: number;
+  readonly rtf: number;
+}
 
 export interface MobileG14VoiceSnapshot {
   readonly status: MobileG14SpeechStatus;
   readonly activeId: string | null;
+  readonly activeEngine: "remote" | "local" | null;
   readonly error: string | null;
   readonly authRequired: boolean;
   readonly catalog: CompanionVoiceCatalog | null;
   readonly catalogLoading: boolean;
   readonly selectedVoice: string;
   readonly autoSpeak: boolean;
+  // Plan B: On-device Sherpa-ONNX offline neural TTS (Kokoro v1.1 int8)
+  readonly engineMode: LocalTtsEngineMode;
+  readonly localNativeAvailable: boolean;
+  readonly localModelId: string;
+  readonly localModelStatus: LocalTtsModelStatus | null;
+  readonly localModelManifest: LocalTtsModelDescriptor | null;
+  readonly localSpeakers: readonly LocalTtsSpeakerOption[];
+  readonly localSpeakerId: number;
+  readonly localSpeed: number;
+  readonly localDownloading: boolean;
+  readonly localDownloadPhase: LocalTtsDownloadProgressEvent["phase"] | null;
+  readonly localDownloadProgress: number;
+  readonly localDownloadBytesWritten: number;
+  readonly localDownloadTotalBytes: number;
+  readonly localError: string | null;
+  readonly lastLocalMetrics: LocalTtsPlaybackMetrics | null;
+}
+
+interface PersistedVoicePrefs {
+  readonly engineMode?: LocalTtsEngineMode;
+  readonly localSpeakerId?: number;
+  readonly localSpeed?: number;
+  readonly selectedVoice?: string;
+}
+
+const VOICE_PREFS_FILENAME = "t3-local-tts-prefs.json";
+const LOCAL_SAMPLE_TEXT =
+  "你好，这是手机端本地离线神经语音 Kokoro v1.1，不依赖网络，Hapi Code 实时流式播报已经就绪。";
+
+function mobileCompanionOrigin(): string | null {
+  const configured =
+    process.env.EXPO_PUBLIC_COMPANION_ORIGIN?.trim() || DEFAULT_COMPANION_PUBLIC_ORIGIN;
+  return resolveCompanionOrigin(null, configured);
 }
 
 function mobileVoiceUrl(endpoint: CompanionVoiceEndpoint): string | null {
@@ -39,12 +98,28 @@ class MobileG14VoiceController {
   private snapshot: MobileG14VoiceSnapshot = {
     status: "idle",
     activeId: null,
+    activeEngine: null,
     error: null,
     authRequired: false,
     catalog: null,
     catalogLoading: false,
     selectedVoice: "typhon",
     autoSpeak: false,
+    engineMode: "auto",
+    localNativeAvailable: getLocalTtsNativeModule() !== null,
+    localModelId: DEFAULT_LOCAL_TTS_MODEL_ID,
+    localModelStatus: null,
+    localModelManifest: null,
+    localSpeakers: KOKORO_V1_1_DEFAULT_SPEAKERS,
+    localSpeakerId: DEFAULT_LOCAL_TTS_SPEAKER_ID,
+    localSpeed: DEFAULT_LOCAL_TTS_SPEED,
+    localDownloading: false,
+    localDownloadPhase: null,
+    localDownloadProgress: 0,
+    localDownloadBytesWritten: 0,
+    localDownloadTotalBytes: 0,
+    localError: null,
+    lastLocalMetrics: null,
   };
 
   private listeners = new Set<() => void>();
@@ -52,9 +127,13 @@ class MobileG14VoiceController {
   private activePlayer: AudioPlayer | null = null;
   private activePlayback: ReturnType<typeof createAudioPlaybackSession> | null = null;
   private activeSubscription: { remove(): void } | null = null;
+  private activeNativeSessionToken: ReturnType<typeof acquireAudioSession> | null = null;
   private tempFiles = new Set<ExpoFile>();
   private generation = 0;
   private catalogPromise: Promise<CompanionVoiceCatalog | null> | null = null;
+  private localManifestPromise: Promise<LocalTtsModelDescriptor | null> | null = null;
+  private prefsLoaded = false;
+  private downloadProgressSub: { remove(): void } | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -70,6 +149,230 @@ class MobileG14VoiceController {
     for (const listener of this.listeners) {
       listener();
     }
+  }
+
+  private async ensurePrefsLoaded(): Promise<void> {
+    if (this.prefsLoaded) return;
+    this.prefsLoaded = true;
+    try {
+      const { File, Paths } = await import("expo-file-system");
+      const file = new File(Paths.document, VOICE_PREFS_FILENAME);
+      if (!file.exists) return;
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as PersistedVoicePrefs;
+      const patch: Partial<MobileG14VoiceSnapshot> = {
+        ...(parsed.engineMode === "auto" ||
+        parsed.engineMode === "local" ||
+        parsed.engineMode === "remote"
+          ? { engineMode: parsed.engineMode }
+          : {}),
+        ...(typeof parsed.localSpeakerId === "number" && Number.isFinite(parsed.localSpeakerId)
+          ? { localSpeakerId: Math.max(0, Math.min(102, Math.round(parsed.localSpeakerId))) }
+          : {}),
+        ...(typeof parsed.localSpeed === "number" && Number.isFinite(parsed.localSpeed)
+          ? { localSpeed: Math.max(0.7, Math.min(1.6, Number(parsed.localSpeed.toFixed(2)))) }
+          : {}),
+        ...(typeof parsed.selectedVoice === "string" && parsed.selectedVoice.trim()
+          ? { selectedVoice: parsed.selectedVoice.trim() }
+          : {}),
+      };
+      if (Object.keys(patch).length > 0) {
+        this.update(patch);
+      }
+    } catch {}
+  }
+
+  private async persistPrefs(): Promise<void> {
+    try {
+      const { File, Paths } = await import("expo-file-system");
+      const file = new File(Paths.document, VOICE_PREFS_FILENAME);
+      const payload: PersistedVoicePrefs = {
+        engineMode: this.snapshot.engineMode,
+        localSpeakerId: this.snapshot.localSpeakerId,
+        localSpeed: this.snapshot.localSpeed,
+        selectedVoice: this.snapshot.selectedVoice,
+      };
+      file.write(JSON.stringify(payload));
+    } catch {}
+  }
+
+  async initialize(): Promise<void> {
+    await this.ensurePrefsLoaded();
+    const available = getLocalTtsNativeModule() !== null;
+    if (available !== this.snapshot.localNativeAvailable) {
+      this.update({ localNativeAvailable: available });
+    }
+    await this.refreshLocalModelStatus();
+    void this.loadLocalModelsManifest();
+  }
+
+  async refreshLocalModelStatus(): Promise<LocalTtsModelStatus | null> {
+    const native = getLocalTtsNativeModule();
+    if (!native) {
+      this.update({ localNativeAvailable: false, localModelStatus: null });
+      return null;
+    }
+    try {
+      const status = await native.getModelStatus(this.snapshot.localModelId);
+      this.update({ localNativeAvailable: true, localModelStatus: status });
+      return status;
+    } catch {
+      return null;
+    }
+  }
+
+  async loadLocalModelsManifest(force = false): Promise<LocalTtsModelDescriptor | null> {
+    if (!force && this.snapshot.localModelManifest) return this.snapshot.localModelManifest;
+    if (!force && this.localManifestPromise) return this.localManifestPromise;
+    const url = mobileVoiceUrl("local-models");
+    if (!url) return null;
+    this.localManifestPromise = (async () => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          models?: readonly LocalTtsModelDescriptor[];
+        };
+        const picked =
+          data.models?.find((m) => m.id === this.snapshot.localModelId) ??
+          data.models?.[0] ??
+          null;
+        if (picked) {
+          this.update({
+            localModelManifest: picked,
+            localSpeakers:
+              picked.speakers.length > 0 ? picked.speakers : KOKORO_V1_1_DEFAULT_SPEAKERS,
+          });
+        }
+        return picked;
+      } catch {
+        return null;
+      } finally {
+        this.localManifestPromise = null;
+      }
+    })();
+    return this.localManifestPromise;
+  }
+
+  setEngineMode(mode: LocalTtsEngineMode): void {
+    this.update({ engineMode: mode, error: null, localError: null });
+    void this.persistPrefs();
+  }
+
+  setLocalSpeakerId(speakerId: number): void {
+    const clamped = Math.max(0, Math.min(102, Math.round(speakerId)));
+    this.update({ localSpeakerId: clamped });
+    void this.persistPrefs();
+  }
+
+  setLocalSpeed(speed: number): void {
+    const clamped = Math.max(0.7, Math.min(1.6, Number(speed.toFixed(2))));
+    this.update({ localSpeed: clamped });
+    void this.persistPrefs();
+  }
+
+  async downloadLocalModel(): Promise<boolean> {
+    const native = getLocalTtsNativeModule();
+    if (!native) {
+      this.update({ localError: "当前安装包未包含本机 Sherpa-ONNX 语音模块" });
+      return false;
+    }
+    if (this.snapshot.localDownloading) return false;
+
+    const manifest = (await this.loadLocalModelsManifest(true)) ?? this.snapshot.localModelManifest;
+    const origin = mobileCompanionOrigin();
+    const downloadUrl = manifest?.downloadUrl
+      ? manifest.downloadUrl.startsWith("http")
+        ? manifest.downloadUrl
+        : origin
+          ? `${origin}${manifest.downloadUrl}`
+          : ""
+      : origin
+        ? `${origin}/_portal/api/voice/local-models/${encodeURIComponent(this.snapshot.localModelId)}/download`
+        : "";
+    if (!downloadUrl) {
+      this.update({ localError: "未配置离线模型下载地址" });
+      return false;
+    }
+
+    this.downloadProgressSub?.remove();
+    this.downloadProgressSub =
+      native.addListener?.("onDownloadProgress", (ev: LocalTtsDownloadProgressEvent) => {
+        if (ev.modelId !== this.snapshot.localModelId) return;
+        this.update({
+          localDownloadPhase: ev.phase,
+          localDownloadProgress: Math.max(0, Math.min(1, ev.progress)),
+          localDownloadBytesWritten: ev.bytesWritten,
+          localDownloadTotalBytes: ev.totalBytes,
+        });
+      }) ?? null;
+
+    this.update({
+      localDownloading: true,
+      localDownloadPhase: "downloading",
+      localDownloadProgress: 0,
+      localDownloadBytesWritten: 0,
+      localDownloadTotalBytes: manifest?.sizeBytes ?? 0,
+      localError: null,
+    });
+
+    try {
+      await native.downloadAndInstallModel(
+        this.snapshot.localModelId,
+        downloadUrl,
+        manifest?.sha256 || null,
+      );
+      await this.refreshLocalModelStatus();
+      this.update({
+        localDownloading: false,
+        localDownloadPhase: "ready",
+        localDownloadProgress: 1,
+        localError: null,
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "下载离线语音模型失败";
+      this.update({
+        localDownloading: false,
+        localDownloadPhase: null,
+        localError: msg.includes("cancel") || msg.includes("取消") ? "已取消下载" : msg,
+      });
+      return false;
+    } finally {
+      this.downloadProgressSub?.remove();
+      this.downloadProgressSub = null;
+    }
+  }
+
+  async cancelLocalModelDownload(): Promise<void> {
+    const native = getLocalTtsNativeModule();
+    if (!native) return;
+    try {
+      await native.cancelDownload();
+    } catch {}
+  }
+
+  async deleteLocalModel(): Promise<void> {
+    const native = getLocalTtsNativeModule();
+    if (!native) return;
+    this.stop();
+    try {
+      await native.deleteModel(this.snapshot.localModelId);
+      await this.refreshLocalModelStatus();
+      this.update({ localError: null, lastLocalMetrics: null });
+    } catch (err) {
+      this.update({
+        localError: err instanceof Error ? err.message : "删除本地语音模型失败",
+      });
+    }
+  }
+
+  async previewLocalVoice(): Promise<void> {
+    await this.speak(`local-preview-${Date.now()}`, LOCAL_SAMPLE_TEXT, {
+      summarize: false,
+      forceEngine: "local",
+    });
   }
 
   private disposeCurrentPlayer(): void {
@@ -91,6 +394,14 @@ class MobileG14VoiceController {
     }
   }
 
+  private releaseNativeSession(): void {
+    const token = this.activeNativeSessionToken;
+    this.activeNativeSessionToken = null;
+    if (token) {
+      void releaseAudioSession(token).catch(() => {});
+    }
+  }
+
   private deleteTempFile(file: ExpoFile | null | undefined): void {
     if (!file) return;
     this.tempFiles.delete(file);
@@ -101,6 +412,11 @@ class MobileG14VoiceController {
 
   private cleanupPlayback(): void {
     this.disposeCurrentPlayer();
+    const native = getLocalTtsNativeModule();
+    if (native) {
+      void native.stop().catch(() => {});
+    }
+    this.releaseNativeSession();
     for (const file of this.tempFiles) {
       try {
         file.delete();
@@ -116,7 +432,7 @@ class MobileG14VoiceController {
       this.abortController = null;
     }
     this.cleanupPlayback();
-    this.update({ status: "idle", activeId: null });
+    this.update({ status: "idle", activeId: null, activeEngine: null });
   }
 
   setAutoSpeak(enabled: boolean): void {
@@ -127,6 +443,7 @@ class MobileG14VoiceController {
     const clean = voiceId.trim();
     if (!clean) return;
     this.update({ selectedVoice: clean });
+    void this.persistPrefs();
     const url = mobileVoiceUrl("preferences");
     if (!url) return;
     try {
@@ -140,6 +457,10 @@ class MobileG14VoiceController {
   }
 
   async loadCatalog(force = false): Promise<CompanionVoiceCatalog | null> {
+    await this.ensurePrefsLoaded();
+    void this.refreshLocalModelStatus();
+    void this.loadLocalModelsManifest();
+
     if (!force && this.snapshot.catalog) return this.snapshot.catalog;
     if (!force && this.catalogPromise) return this.catalogPromise;
     const base = mobileVoiceUrl("catalog");
@@ -228,35 +549,97 @@ class MobileG14VoiceController {
     });
   }
 
-  async speak(
+  private async speakWithLocalNative(
     id: string,
     rawText: string,
-    options?: { readonly summarize?: boolean; readonly voice?: string },
-  ): Promise<void> {
-    const trimmed = rawText.trim();
-    if (!trimmed) return;
-
-    if (
-      this.snapshot.activeId === id &&
-      this.snapshot.status !== "idle" &&
-      this.snapshot.status !== "error"
-    ) {
-      this.stop();
-      return;
+    gen: number,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const native = getLocalTtsNativeModule();
+    if (!native) {
+      return { ok: false, error: "当前安装包未包含本机离线语音模块" };
+    }
+    const status = this.snapshot.localModelStatus ?? (await this.refreshLocalModelStatus());
+    if (!status?.installed) {
+      return { ok: false, error: "尚未下载本机离线语音模型，请在语音面板一键下载 Kokoro v1.1" };
     }
 
-    this.stop();
-    const gen = this.generation;
-    const controller = new AbortController();
-    this.abortController = controller;
-    const voice = options?.voice || this.snapshot.selectedVoice || "typhon";
+    const spokenText = cleanTextForVoiceSpeech(rawText, 420) || rawText.trim().slice(0, 420);
+    if (!spokenText) return { ok: true };
+
+    this.update({
+      status: "synthesizing",
+      activeId: id,
+      activeEngine: "local",
+      error: null,
+      localError: null,
+    });
+
+    const token = acquireAudioSession("playback", () => {
+      void native.stop().catch(() => {});
+    });
+    this.activeNativeSessionToken = token;
 
     try {
-      let spokenText = trimmed;
-      if (options?.summarize !== false) {
-        this.update({ status: "summarizing", activeId: id, error: null });
-        const sumUrl = mobileVoiceUrl("summarize");
-        if (sumUrl) {
+      const activated = await activateAudioSession(token, { nativePlayback: true });
+      if (!activated || gen !== this.generation) {
+        return { ok: true };
+      }
+
+      if (!status.loaded) {
+        await native.loadModel(this.snapshot.localModelId, null);
+        if (gen !== this.generation) return { ok: true };
+        void this.refreshLocalModelStatus();
+      }
+
+      this.update({
+        status: "speaking",
+        activeId: id,
+        activeEngine: "local",
+        error: null,
+        localError: null,
+      });
+
+      const res = await native.speakStream(
+        this.snapshot.localModelId,
+        spokenText,
+        this.snapshot.localSpeakerId,
+        this.snapshot.localSpeed,
+      );
+
+      if (gen === this.generation && !res.cancelled && res.durationMs > 0) {
+        this.update({
+          lastLocalMetrics: {
+            firstChunkMs: Math.round(res.firstChunkMs),
+            durationMs: Math.round(res.durationMs),
+            rtf: Number(res.rtf.toFixed(2)),
+          },
+        });
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "本机离线语音播报失败",
+      };
+    } finally {
+      this.releaseNativeSession();
+    }
+  }
+
+  private async speakWithRemoteG14(
+    id: string,
+    trimmed: string,
+    gen: number,
+    controller: AbortController,
+    options?: { readonly summarize?: boolean; readonly voice?: string },
+  ): Promise<{ ok: true } | { ok: false; authRequired?: boolean; error?: string }> {
+    const voice = options?.voice || this.snapshot.selectedVoice || "typhon";
+    let spokenText = trimmed;
+    if (options?.summarize !== false) {
+      this.update({ status: "summarizing", activeId: id, activeEngine: "remote", error: null });
+      const sumUrl = mobileVoiceUrl("summarize");
+      if (sumUrl) {
+        try {
           const sumRes = await fetch(sumUrl, {
             method: "POST",
             credentials: "include",
@@ -265,13 +648,11 @@ class MobileG14VoiceController {
             signal: controller.signal,
           });
           if (sumRes.status === 401 || sumRes.status === 403) {
-            this.update({
-              status: "error",
-              activeId: null,
+            return {
+              ok: false,
               authRequired: true,
               error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
-            });
-            return;
+            };
           }
           if (sumRes.ok) {
             const sumData = (await sumRes.json()) as CompanionVoiceSummarizeResponse;
@@ -281,30 +662,36 @@ class MobileG14VoiceController {
           } else {
             spokenText = cleanTextForVoiceSpeech(trimmed, 260) || trimmed.slice(0, 260);
           }
-        } else {
-          spokenText = cleanTextForVoiceSpeech(trimmed, 260) || trimmed.slice(0, 260);
+        } catch (err) {
+          if (controller.signal.aborted || gen !== this.generation) return { ok: true };
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : "连接 G14 语音网关失败",
+          };
         }
+      } else {
+        spokenText = cleanTextForVoiceSpeech(trimmed, 260) || trimmed.slice(0, 260);
       }
+    }
 
-      if (controller.signal.aborted || gen !== this.generation) return;
-      const ttsUrl = mobileVoiceUrl("tts");
-      if (!ttsUrl) {
-        this.update({ status: "error", activeId: null, error: "未配置 Companion 语音地址" });
-        return;
-      }
+    if (controller.signal.aborted || gen !== this.generation) return { ok: true };
+    const ttsUrl = mobileVoiceUrl("tts");
+    if (!ttsUrl) {
+      return { ok: false, error: "未配置 Companion 语音地址" };
+    }
 
-      const sentences = splitTextIntoSpeechSentences(spokenText);
-      if (sentences.length === 0) {
-        this.update({ status: "idle", activeId: null });
-        return;
-      }
+    const sentences = splitTextIntoSpeechSentences(spokenText);
+    if (sentences.length === 0) return { ok: true };
 
-      const { File, Paths } = await import("expo-file-system");
+    const { File, Paths } = await import("expo-file-system");
 
-      const fetchSentenceFile = async (
-        sentence: string,
-        idx: number,
-      ): Promise<{ ok: true; file: ExpoFile } | { ok: false; authRequired?: boolean; error?: string }> => {
+    const fetchSentenceFile = async (
+      sentence: string,
+      idx: number,
+    ): Promise<
+      { ok: true; file: ExpoFile } | { ok: false; authRequired?: boolean; error?: string }
+    > => {
+      try {
         const ttsRes = await fetch(ttsUrl, {
           method: "POST",
           credentials: "include",
@@ -334,50 +721,141 @@ class MobileG14VoiceController {
         tempFile.write(wavBytes);
         this.tempFiles.add(tempFile);
         return { ok: true, file: tempFile };
-      };
+      } catch (err) {
+        if (controller.signal.aborted || gen !== this.generation) return { ok: false };
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "连接 G14 语音网关失败",
+        };
+      }
+    };
 
-      this.update({ status: "synthesizing", activeId: id, error: null });
+    this.update({ status: "synthesizing", activeId: id, activeEngine: "remote", error: null });
 
-      // Sentence-pipelined concurrent prefetch: synthesize & play sentence[0] immediately,
-      // while prefetching sentence[i + 1] in the background for seamless multi-sentence playback.
-      let pendingFetch: ReturnType<typeof fetchSentenceFile> | null = fetchSentenceFile(
-        sentences[0]!,
-        0,
-      );
+    let pendingFetch: ReturnType<typeof fetchSentenceFile> | null = fetchSentenceFile(
+      sentences[0]!,
+      0,
+    );
 
-      for (let i = 0; i < sentences.length; i += 1) {
+    for (let i = 0; i < sentences.length; i += 1) {
+      if (controller.signal.aborted || gen !== this.generation) return { ok: true };
+      const currentResult = await pendingFetch!;
+      if (controller.signal.aborted || gen !== this.generation) return { ok: true };
+
+      if (!currentResult.ok) {
+        this.cleanupPlayback();
+        return currentResult;
+      }
+
+      pendingFetch =
+        i + 1 < sentences.length ? fetchSentenceFile(sentences[i + 1]!, i + 1) : null;
+
+      this.update({
+        status: "speaking",
+        activeId: id,
+        activeEngine: "remote",
+        authRequired: false,
+        error: null,
+      });
+      try {
+        await this.playAudioFile(currentResult.file, gen);
+      } finally {
+        this.deleteTempFile(currentResult.file);
+      }
+    }
+
+    return { ok: true };
+  }
+
+  async speak(
+    id: string,
+    rawText: string,
+    options?: {
+      readonly summarize?: boolean;
+      readonly voice?: string;
+      readonly forceEngine?: "local" | "remote";
+    },
+  ): Promise<void> {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+
+    await this.ensurePrefsLoaded();
+
+    if (
+      this.snapshot.activeId === id &&
+      this.snapshot.status !== "idle" &&
+      this.snapshot.status !== "error"
+    ) {
+      this.stop();
+      return;
+    }
+
+    this.stop();
+    const gen = this.generation;
+    const controller = new AbortController();
+    this.abortController = controller;
+
+    // Ensure we know current local model readiness before routing
+    if (this.snapshot.localNativeAvailable && this.snapshot.localModelStatus === null) {
+      await this.refreshLocalModelStatus();
+      if (controller.signal.aborted || gen !== this.generation) return;
+    }
+
+    const effectiveMode: LocalTtsEngineMode = options?.forceEngine ?? this.snapshot.engineMode;
+    const localInstalled = Boolean(this.snapshot.localModelStatus?.installed);
+    const plan = resolveHybridTtsOrder({
+      engineMode: effectiveMode,
+      localNativeAvailable: this.snapshot.localNativeAvailable,
+      localModelInstalled: localInstalled,
+      remoteKnownOffline: this.snapshot.catalog !== null && !this.snapshot.catalog.online,
+      remoteAuthRequired: this.snapshot.authRequired,
+    });
+
+    if (plan.length === 0) {
+      this.update({
+        status: "error",
+        activeId: null,
+        activeEngine: null,
+        error: this.snapshot.localNativeAvailable
+          ? "本机离线语音模型尚未下载，请打开语音助手面板点击「下载离线语音模型」"
+          : "当前安装包不支持本机离线语音，请切换为「智能混合」或「仅 G14」",
+      });
+      return;
+    }
+
+    try {
+      let lastError = "语音播报失败";
+      let lastAuthRequired = false;
+
+      for (const attempt of plan) {
         if (controller.signal.aborted || gen !== this.generation) return;
-        const currentResult = await pendingFetch!;
+        const result =
+          attempt === "local"
+            ? await this.speakWithLocalNative(id, trimmed, gen)
+            : await this.speakWithRemoteG14(id, trimmed, gen, controller, options);
         if (controller.signal.aborted || gen !== this.generation) return;
-
-        if (!currentResult.ok) {
-          this.cleanupPlayback();
-          if (currentResult.error) {
-            this.update({
-              status: "error",
-              activeId: null,
-              authRequired: Boolean(currentResult.authRequired),
-              error: currentResult.error,
-            });
+        if (result.ok) {
+          if (gen === this.generation && this.snapshot.activeId === id) {
+            this.cleanupPlayback();
+            this.update({ status: "idle", activeId: null, activeEngine: null });
           }
           return;
         }
-
-        // Kick off prefetch for the next sentence right before starting playback of the current one
-        pendingFetch =
-          i + 1 < sentences.length ? fetchSentenceFile(sentences[i + 1]!, i + 1) : null;
-
-        this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
-        try {
-          await this.playAudioFile(currentResult.file, gen);
-        } finally {
-          this.deleteTempFile(currentResult.file);
+        if (result.error) lastError = result.error;
+        if ("authRequired" in result && result.authRequired) {
+          lastAuthRequired = true;
         }
       }
 
-      if (gen === this.generation && this.snapshot.activeId === id) {
+      if (gen === this.generation) {
         this.cleanupPlayback();
-        this.update({ status: "idle", activeId: null });
+        this.update({
+          status: "error",
+          activeId: null,
+          activeEngine: null,
+          authRequired: lastAuthRequired,
+          error: lastError,
+        });
       }
     } catch (err) {
       if (controller.signal.aborted || gen !== this.generation) return;
@@ -385,7 +863,8 @@ class MobileG14VoiceController {
       this.update({
         status: "error",
         activeId: null,
-        error: err instanceof Error ? err.message : "G14 语音播报失败",
+        activeEngine: null,
+        error: err instanceof Error ? err.message : "语音播报失败",
       });
     } finally {
       if (this.abortController === controller) {

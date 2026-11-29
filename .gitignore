@@ -51,3 +51,8 @@ node_modules/
 .pnpm-store/
 
 /packages/ssh/.ssh-launcher-test-*/
+
+# Prebuilt Sherpa-ONNX native vendor artifacts (staged on build host from official releases)
+apps/mobile/modules/t3-local-tts/ios/Vendor/
+apps/mobile/modules/t3-local-tts/android/libs/
+apps/mobile/modules/t3-local-tts/android/src/main/jniLibs/

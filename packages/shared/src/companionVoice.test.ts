@@ -4,6 +4,7 @@ import { DEFAULT_COMPANION_PUBLIC_ORIGIN } from "./companionSubscriptions.ts";
 import {
   cleanTextForVoiceSpeech,
   resolveCompanionVoiceApiUrl,
+  resolveHybridTtsOrder,
   selectRecentVoiceSessionMessages,
   SpeechSentenceAccumulator,
   splitTextIntoSpeechSentences,
@@ -70,5 +71,64 @@ describe("companionVoice", () => {
       { role: "assistant", text: "secon" },
       { role: "user", text: "abcde" },
     ]);
+  });
+
+  it("routes hybrid TTS engine order across auto, local, and remote modes", () => {
+    expect(resolveCompanionVoiceApiUrl("local-models", null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/local-models`,
+    );
+    expect(
+      resolveHybridTtsOrder({
+        engineMode: "auto",
+        localNativeAvailable: true,
+        localModelInstalled: true,
+        remoteKnownOffline: false,
+      }),
+    ).toEqual(["remote", "local"]);
+    expect(
+      resolveHybridTtsOrder({
+        engineMode: "auto",
+        localNativeAvailable: true,
+        localModelInstalled: true,
+        remoteKnownOffline: true,
+      }),
+    ).toEqual(["local", "remote"]);
+    expect(
+      resolveHybridTtsOrder({
+        engineMode: "auto",
+        localNativeAvailable: true,
+        localModelInstalled: true,
+        remoteAuthRequired: true,
+      }),
+    ).toEqual(["local", "remote"]);
+    expect(
+      resolveHybridTtsOrder({
+        engineMode: "auto",
+        localNativeAvailable: true,
+        localModelInstalled: false,
+        remoteKnownOffline: true,
+      }),
+    ).toEqual(["remote"]);
+    expect(
+      resolveHybridTtsOrder({
+        engineMode: "local",
+        localNativeAvailable: true,
+        localModelInstalled: true,
+      }),
+    ).toEqual(["local"]);
+    expect(
+      resolveHybridTtsOrder({
+        engineMode: "local",
+        localNativeAvailable: true,
+        localModelInstalled: false,
+      }),
+    ).toEqual([]);
+    expect(
+      resolveHybridTtsOrder({
+        engineMode: "remote",
+        localNativeAvailable: true,
+        localModelInstalled: true,
+      }),
+    ).toEqual(["remote"]);
   });
 });

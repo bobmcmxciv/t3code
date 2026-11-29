@@ -1,8 +1,9 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion G14 voice assistant sheet */
+/* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion G14 + On-Device Sherpa-ONNX voice assistant sheet */
 import {
   selectRecentVoiceSessionMessages,
   type CompanionVoiceAssistMode,
   type CompanionVoiceAssistResponse,
+  type LocalTtsEngineMode,
 } from "@t3tools/shared/companionVoice";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -41,6 +42,13 @@ export interface CompanionVoiceSheetProps {
   readonly onSendInstruction: (text: string) => Promise<void>;
 }
 
+const SPEED_PRESETS = [0.9, 1.05, 1.2, 1.35] as const;
+
+function formatMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
   const insets = useSafeAreaInsets();
   const voice = useMobileG14VoiceState();
@@ -75,7 +83,7 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
     messageId: latestCompletedAssistant?.id ?? null,
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- triggers G14 auto-broadcast when a new assistant reply finishes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- triggers voice auto-broadcast when a new assistant reply finishes
   useEffect(() => {
     if (seenAutoSpeakRef.current.threadId !== props.threadId) {
       seenAutoSpeakRef.current = {
@@ -96,10 +104,13 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
     }
   }, [latestCompletedAssistant, props.threadId, voice.autoSpeak]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads G14 voice list when user opens the sheet
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads local model status & G14 catalog when sheet opens
   useEffect(() => {
-    if (props.visible && !voice.catalog && !voice.catalogLoading) {
-      void mobileG14VoiceController.loadCatalog();
+    if (props.visible) {
+      void mobileG14VoiceController.initialize();
+      if (!voice.catalog && !voice.catalogLoading) {
+        void mobileG14VoiceController.loadCatalog();
+      }
     }
   }, [props.visible, voice.catalog, voice.catalogLoading]);
 
@@ -138,10 +149,9 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
     [mode, props.threadTitle, recentSessionMessages, submitting],
   );
 
-  // Native iOS Apple Speech / Android SpeechRecognizer via shared mobile voice controller
   const dictation = useVoiceInputController({
     ownerKey: props.visible ? `g14-voice-assist:${props.threadId}` : null,
-    label: props.threadTitle || "G14 语音助手",
+    label: props.threadTitle || "语音助手",
     readDraftMessage: () => "",
     selection,
     hidden: !props.visible,
@@ -163,6 +173,29 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
     voice.status === "summarizing" ||
     voice.status === "synthesizing" ||
     voice.status === "speaking";
+
+  const localInstalled = Boolean(voice.localModelStatus?.installed);
+  const activeLocalSpeaker =
+    voice.localSpeakers.find((s) => s.id === voice.localSpeakerId) ?? voice.localSpeakers[0];
+
+  const subtitle = (() => {
+    const parts: string[] = [];
+    if (localInstalled) {
+      parts.push("本机 Kokoro 离线就绪");
+    } else if (voice.localNativeAvailable) {
+      parts.push("支持本机离线语音（未下载）");
+    }
+    if (voice.catalog) {
+      parts.push(
+        voice.catalog.online
+          ? `G14 在线 (${voice.catalog.voices.length} 声线)`
+          : `G14 离线 (${voice.catalog.status})`,
+      );
+    } else if (voice.catalogLoading) {
+      parts.push("连接 G14 中…");
+    }
+    return parts.join(" · ") || "本机离线流式 · G14 远端流式 · 会话问答";
+  })();
 
   const handleToggleMic = () => {
     void Haptics.selectionAsync();
@@ -193,6 +226,26 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
     }
   };
 
+  const downloadPhaseLabel = (() => {
+    switch (voice.localDownloadPhase) {
+      case "downloading": {
+        const pct = Math.round(voice.localDownloadProgress * 100);
+        const total = voice.localDownloadTotalBytes;
+        return total > 0
+          ? `下载中 ${pct}%（${formatMb(voice.localDownloadBytesWritten)} / ${formatMb(total)}）`
+          : `下载中 ${pct}%…`;
+      }
+      case "verifying":
+        return "正在校验模型 SHA-256…";
+      case "extracting":
+        return "正在解压安装模型…";
+      case "ready":
+        return "离线模型安装完成";
+      default:
+        return "准备下载…";
+    }
+  })();
+
   return (
     <Modal
       visible={props.visible}
@@ -210,16 +263,10 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
         <View className="flex-row items-center justify-between border-b border-border-subtle bg-header px-4 py-3">
           <View className="flex-row items-center gap-2">
             <SymbolView name="headphones" size={18} tintColor="#3B82F6" type="monochrome" />
-            <View>
-              <Text className="text-base font-t3-semibold text-foreground">G14 语音助手</Text>
-              <Text className="text-xs text-foreground-muted">
-                {voice.catalog
-                  ? voice.catalog.online
-                    ? `G14 VoxCPM2 在线 · ${voice.catalog.voices.length} 声线`
-                    : `G14 离线 (${voice.catalog.status})`
-                  : voice.catalogLoading
-                    ? "正在连接 G14 语音网关…"
-                    : "会话语音问答 · 语音指令 · 自动播报"}
+            <View className="max-w-[260px]">
+              <Text className="text-base font-t3-semibold text-foreground">Hapi 语音助手</Text>
+              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                {subtitle}
               </Text>
             </View>
           </View>
@@ -236,6 +283,228 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
           contentContainerStyle={{ padding: 16, gap: 14 }}
           keyboardShouldPersistTaps="handled"
         >
+          {/* Playback Engine Mode Switcher (Plan B Hybrid Architecture) */}
+          <View className="gap-2 rounded-2xl border border-border-subtle bg-grouped-card p-3.5">
+            <View className="flex-row items-center justify-between">
+              <Text className="text-xs font-t3-semibold text-foreground">播报引擎模式</Text>
+              {voice.activeEngine ? (
+                <View className="rounded-full bg-primary/15 px-2.5 py-0.5">
+                  <Text className="text-[11px] font-t3-semibold text-primary">
+                    {voice.activeEngine === "local" ? "本机离线流式" : "G14 流式"}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View className="flex-row gap-1.5">
+              {(
+                [
+                  { id: "auto", label: "智能混合" },
+                  { id: "local", label: "本机离线" },
+                  { id: "remote", label: "仅 G14" },
+                ] as readonly { id: LocalTtsEngineMode; label: string }[]
+              ).map((item) => {
+                const selected = voice.engineMode === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      mobileG14VoiceController.setEngineMode(item.id);
+                    }}
+                    className={
+                      selected
+                        ? "flex-1 items-center rounded-xl bg-primary py-2"
+                        : "flex-1 items-center rounded-xl bg-screen py-2"
+                    }
+                  >
+                    <Text
+                      className={
+                        selected
+                          ? "text-xs font-t3-semibold text-primary-foreground"
+                          : "text-xs font-t3-medium text-foreground-muted"
+                      }
+                    >
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text className="text-[11px] leading-4 text-foreground-muted">
+              {voice.engineMode === "local"
+                ? "纯手机本地 Sherpa-ONNX (Kokoro v1.1) 实时流式合成，0 网络依赖、极低延迟。"
+                : voice.engineMode === "remote"
+                  ? "仅使用 G14 VoxCPM2 远端流式合成（94 声线）。"
+                  : "有网优先 G14 流式，离线、弱网或未登录网关时自动无缝切换手机本机神经语音。"}
+            </Text>
+
+            {/* On-device Sherpa-ONNX Model Status & Download Manager */}
+            {voice.localNativeAvailable ? (
+              <View className="mt-1 gap-2 rounded-xl border border-border-subtle bg-screen p-3">
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="flex-1">
+                    <Text className="text-xs font-t3-semibold text-foreground">
+                      {voice.localModelManifest?.name || "Kokoro v1.1 中英双语（int8）"}
+                    </Text>
+                    <Text className="text-[11px] text-foreground-muted">
+                      {localInstalled
+                        ? `已安装（${formatMb(voice.localModelStatus?.sizeBytes ?? 0)}）· 24kHz 离线流式`
+                        : `按需下载（约 ${formatMb(voice.localModelManifest?.sizeBytes || 130988919)}），不占安装包体积`}
+                    </Text>
+                  </View>
+                  {localInstalled ? (
+                    <View className="rounded-full bg-emerald-500/15 px-2.5 py-0.5">
+                      <Text className="text-[11px] font-t3-semibold text-emerald-600">
+                        离线就绪
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                {voice.localDownloading ? (
+                  <View className="gap-1.5">
+                    <View className="h-2 overflow-hidden rounded-full bg-grouped-card">
+                      <View
+                        className="h-full rounded-full bg-primary"
+                        style={{ width: `${Math.round(voice.localDownloadProgress * 100)}%` }}
+                      />
+                    </View>
+                    <View className="flex-row items-center justify-between">
+                      <Text className="text-[11px] text-foreground-muted">{downloadPhaseLabel}</Text>
+                      <Pressable
+                        onPress={() => void mobileG14VoiceController.cancelLocalModelDownload()}
+                        className="rounded-lg bg-grouped-card px-2.5 py-1"
+                      >
+                        <Text className="text-[11px] text-foreground-muted">取消</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : localInstalled ? (
+                  <View className="gap-2">
+                    <View className="flex-row items-center gap-2">
+                      <Pressable
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          void mobileG14VoiceController.previewLocalVoice();
+                        }}
+                        className="rounded-xl bg-primary/15 px-3 py-1.5"
+                      >
+                        <Text className="text-xs font-t3-semibold text-primary">本机离线试听</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          void mobileG14VoiceController.deleteLocalModel();
+                        }}
+                        className="rounded-xl bg-grouped-card px-3 py-1.5"
+                      >
+                        <Text className="text-xs text-foreground-muted">删除模型</Text>
+                      </Pressable>
+                    </View>
+                    {voice.lastLocalMetrics ? (
+                      <Text className="text-[11px] text-foreground-muted">
+                        最近本机实测：首音 {voice.lastLocalMetrics.firstChunkMs}ms · 音频{" "}
+                        {(voice.lastLocalMetrics.durationMs / 1000).toFixed(1)}s · RTF{" "}
+                        {voice.lastLocalMetrics.rtf}x
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      void mobileG14VoiceController.downloadLocalModel();
+                    }}
+                    className="items-center rounded-xl bg-primary py-2 active:opacity-80"
+                  >
+                    <Text className="text-xs font-t3-semibold text-primary-foreground">
+                      一键下载离线语音模型（125 MB）
+                    </Text>
+                  </Pressable>
+                )}
+
+                {voice.localError ? (
+                  <Text className="text-[11px] text-danger-foreground">{voice.localError}</Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          {/* Local Speaker & Speed selector when local engine is installed or selected */}
+          {voice.engineMode !== "remote" && localInstalled ? (
+            <View className="gap-2">
+              <View className="flex-row items-center justify-between">
+                <Text className="text-xs font-t3-medium text-foreground-muted">
+                  本机离线声线（{activeLocalSpeaker?.name || `ID ${voice.localSpeakerId}`}）
+                </Text>
+                <View className="flex-row items-center gap-1">
+                  {SPEED_PRESETS.map((spd) => {
+                    const active = Math.abs(voice.localSpeed - spd) < 0.03;
+                    return (
+                      <Pressable
+                        key={spd}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          mobileG14VoiceController.setLocalSpeed(spd);
+                        }}
+                        className={
+                          active
+                            ? "rounded-full bg-primary px-2 py-0.5"
+                            : "rounded-full bg-grouped-card px-2 py-0.5"
+                        }
+                      >
+                        <Text
+                          className={
+                            active
+                              ? "text-[11px] font-t3-semibold text-primary-foreground"
+                              : "text-[11px] text-foreground-muted"
+                          }
+                        >
+                          {spd}x
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 6 }}
+              >
+                {voice.localSpeakers.map((sp) => {
+                  const active = sp.id === voice.localSpeakerId;
+                  return (
+                    <Pressable
+                      key={sp.id}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        mobileG14VoiceController.setLocalSpeakerId(sp.id);
+                      }}
+                      className={
+                        active
+                          ? "rounded-full bg-primary px-3 py-1"
+                          : "rounded-full bg-grouped-card px-3 py-1"
+                      }
+                    >
+                      <Text
+                        className={
+                          active
+                            ? "text-xs font-t3-semibold text-primary-foreground"
+                            : "text-xs text-foreground"
+                        }
+                      >
+                        {sp.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          ) : null}
+
           {/* Auto-speak & playback controls */}
           <View className="flex-row flex-wrap items-center gap-2">
             <Pressable
@@ -267,20 +536,24 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
               >
                 <Text className="text-xs font-t3-semibold text-danger-foreground">
                   {voice.status === "speaking"
-                    ? "停止播报"
+                    ? voice.activeEngine === "local"
+                      ? "停止本机播报"
+                      : "停止 G14 播报"
                     : voice.status === "summarizing"
                       ? "摘要中…"
-                      : "G14 合成中…"}
+                      : voice.activeEngine === "local"
+                        ? "本机加载/合成中…"
+                        : "G14 合成中…"}
                 </Text>
               </Pressable>
             ) : null}
           </View>
 
-          {/* Voice selector chips */}
-          {voice.catalog?.voices.length ? (
+          {/* G14 Voice selector chips */}
+          {voice.engineMode !== "local" && voice.catalog?.voices.length ? (
             <View className="gap-1.5">
               <Text className="text-xs font-t3-medium text-foreground-muted">
-                G14 播音声线（当前：{voice.selectedVoice}）
+                G14 远端声线（当前：{voice.selectedVoice}）
               </Text>
               <ScrollView
                 horizontal
@@ -419,7 +692,7 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
               </Text>
               {voice.authRequired ? (
                 <Text className="mt-1 text-xs text-foreground-muted">
-                  提示：切到底部「节点与状态」页面完成管理员登录后，即可共享登录态使用 G14 语音。
+                  提示：切到底部「节点与状态」页面完成管理员登录后，即可共享登录态使用 G14 语音（或直接使用本机离线模式）。
                 </Text>
               ) : null}
             </View>
@@ -443,7 +716,7 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
                   }
                   className="rounded-xl bg-primary/15 px-3 py-1.5"
                 >
-                  <Text className="text-xs font-t3-semibold text-primary">G14 重播</Text>
+                  <Text className="text-xs font-t3-semibold text-primary">重播</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => {

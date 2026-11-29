@@ -58,7 +58,79 @@ export type CompanionVoiceEndpoint =
   | "summarize"
   | "summarize-stream"
   | "session-assist"
+  | "local-models"
   | "qa";
+
+export type LocalTtsEngineMode = "auto" | "local" | "remote";
+
+export interface LocalTtsSpeakerOption {
+  readonly id: number;
+  readonly code: string;
+  readonly name: string;
+  readonly lang: "zh" | "en";
+  readonly gender: "female" | "male";
+}
+
+export interface LocalTtsModelDescriptor {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly engine: "kokoro";
+  readonly version: string;
+  readonly sampleRate: number;
+  readonly numSpeakers: number;
+  readonly defaultSpeakerId: number;
+  readonly available: boolean;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly downloadUrl: string;
+  readonly speakers: readonly LocalTtsSpeakerOption[];
+}
+
+export const DEFAULT_LOCAL_TTS_MODEL_ID = "kokoro-int8-multi-lang-v1_1";
+export const DEFAULT_LOCAL_TTS_SPEAKER_ID = 3;
+export const DEFAULT_LOCAL_TTS_SPEED = 1.05;
+
+export const KOKORO_V1_1_DEFAULT_SPEAKERS: readonly LocalTtsSpeakerOption[] = [
+  { id: 3, code: "zf_001", name: "清岚女声 (zf_001)", lang: "zh", gender: "female" },
+  { id: 4, code: "zf_002", name: "柔和女声 (zf_002)", lang: "zh", gender: "female" },
+  { id: 5, code: "zf_003", name: "知性女声 (zf_003)", lang: "zh", gender: "female" },
+  { id: 6, code: "zf_004", name: "轻快女声 (zf_004)", lang: "zh", gender: "female" },
+  { id: 10, code: "zf_008", name: "温润女声 (zf_008)", lang: "zh", gender: "female" },
+  { id: 58, code: "zm_009", name: "沉稳男声 (zm_009)", lang: "zh", gender: "male" },
+  { id: 59, code: "zm_010", name: "清朗男声 (zm_010)", lang: "zh", gender: "male" },
+  { id: 60, code: "zm_011", name: "自然男声 (zm_011)", lang: "zh", gender: "male" },
+  { id: 0, code: "af_maple", name: "Maple (English Female)", lang: "en", gender: "female" },
+  { id: 2, code: "bf_vale", name: "Vale (British Female)", lang: "en", gender: "female" },
+];
+
+export type HybridTtsAttempt = "remote" | "local";
+
+/**
+ * Decides the ordered TTS engines to try based on user engine mode, local model readiness,
+ * and known remote G14 availability.
+ */
+export function resolveHybridTtsOrder(input: {
+  readonly engineMode: LocalTtsEngineMode;
+  readonly localNativeAvailable: boolean;
+  readonly localModelInstalled: boolean;
+  readonly remoteKnownOffline?: boolean;
+  readonly remoteAuthRequired?: boolean;
+}): readonly HybridTtsAttempt[] {
+  const canUseLocal = input.localNativeAvailable && input.localModelInstalled;
+  if (input.engineMode === "local") {
+    return canUseLocal ? ["local"] : [];
+  }
+  if (input.engineMode === "remote") {
+    return ["remote"];
+  }
+  // auto (hybrid): prefer local immediately when G14 is already known unavailable and local model is ready;
+  // otherwise try G14 remote first with automatic fallback to local offline neural TTS on any network/gateway failure.
+  if (canUseLocal && (input.remoteKnownOffline || input.remoteAuthRequired)) {
+    return ["local", "remote"];
+  }
+  return canUseLocal ? ["remote", "local"] : ["remote"];
+}
 
 export function resolveCompanionVoiceApiUrl(
   endpoint: CompanionVoiceEndpoint,

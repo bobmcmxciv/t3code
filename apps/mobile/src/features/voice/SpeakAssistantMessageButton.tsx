@@ -25,7 +25,7 @@ export function SpeakAssistantMessageButton(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={isSpeaking ? "停止 G14 语音播报" : "使用 G14 语音播报"}
+      accessibilityLabel={isSpeaking ? "停止语音播报" : "语音播报"}
       onPress={() => {
         void Haptics.selectionAsync();
         void mobileG14VoiceController.speak(props.messageId, trimmed, { summarize: true });
