@@ -188,7 +188,7 @@ class T3LocalTtsModule : Module() {
       }
     }
 
-    AsyncFunction("unloadModel").Coroutine {
+    AsyncFunction("unloadModel").Coroutine<Unit> {
       stopPlaybackInternal()
       withContext(engineDispatcher) {
         destroyEngineLocked()
