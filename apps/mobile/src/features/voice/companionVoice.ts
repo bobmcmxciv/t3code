@@ -9,7 +9,7 @@ import {
   type CompanionVoiceSummarizeResponse,
 } from "@t3tools/shared/companionVoice";
 import { createAudioPlayer, type AudioPlayer, type AudioStatus } from "expo-audio";
-import { File, Paths } from "expo-file-system";
+import type { File as ExpoFile } from "expo-file-system";
 import { useSyncExternalStore } from "react";
 
 import { createAudioPlaybackSession, disposeAudioPlayer } from "../../lib/audioSession";
@@ -52,7 +52,7 @@ class MobileG14VoiceController {
   private activePlayer: AudioPlayer | null = null;
   private activePlayback: ReturnType<typeof createAudioPlaybackSession> | null = null;
   private activeSubscription: { remove(): void } | null = null;
-  private activeTempFile: File | null = null;
+  private activeTempFile: ExpoFile | null = null;
   private catalogPromise: Promise<CompanionVoiceCatalog | null> | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
@@ -270,6 +270,7 @@ class MobileG14VoiceController {
       const wavBytes = new Uint8Array(await ttsRes.arrayBuffer());
       if (controller.signal.aborted) return;
 
+      const { File, Paths } = await import("expo-file-system");
       const tempFile = new File(Paths.cache, `g14-tts-${Date.now()}.wav`);
       tempFile.write(wavBytes);
       this.activeTempFile = tempFile;
