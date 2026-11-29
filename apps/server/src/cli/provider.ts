@@ -66,35 +66,31 @@ const runRestartProvider = Effect.fn("cli.provider.restart")(function* (input: {
 }) {
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(input.flags, logLevel, { quietLogs: input.json });
-  const result = yield* Effect.gen(function* () {
-    const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
-    const running = yield* readLiveServerRuntimeState(serverRuntimeStatePath);
-    if (Option.isNone(running)) {
-      return yield* new CliError.UserError({
-        cause: "server_not_running",
-        userMessage:
-          "No running T3 Code server found for this T3 home. Start T3 Code before restarting a provider runtime.",
-      });
-    }
-    const { origin } = running.value;
-    return yield* RunningServer.serverClient(origin, [AuthProvidersManageScope]).pipe(
-      Effect.flatMap((client) =>
-        client.providers.restart({
-          headers: {},
-          payload: {
-            instanceId: input.instanceId,
-            mode: input.force ? "force" : "when_idle",
-            refresh: !input.noRefresh,
-          },
-        }),
-      ),
-      Effect.timeout(REQUEST_TIMEOUT),
-      Effect.scoped,
-      Effect.catchIf(isEnvironmentHttpCommonError, (error) =>
-        Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
-      ),
-    );
-  }).pipe(
+  const running = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+  if (Option.isNone(running)) {
+    return yield* new CliError.UserError({
+      cause: "server_not_running",
+      userMessage:
+        "No running T3 Code server found for this T3 home. Start T3 Code before restarting a provider runtime.",
+    });
+  }
+  const { origin } = running.value;
+  const result = yield* RunningServer.serverClient(origin, [AuthProvidersManageScope]).pipe(
+    Effect.flatMap((client) =>
+      client.providers.restart({
+        headers: {},
+        payload: {
+          instanceId: input.instanceId,
+          mode: input.force ? "force" : "when_idle",
+          refresh: !input.noRefresh,
+        },
+      }),
+    ),
+    Effect.timeout(REQUEST_TIMEOUT),
+    Effect.scoped,
+    Effect.catchIf(isEnvironmentHttpCommonError, (error) =>
+      Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
+    ),
     Effect.provide(
       EnvironmentAuth.layerRuntime.pipe(
         Layer.provideMerge(ServerConfig.layer(config)),
