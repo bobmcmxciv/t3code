@@ -82,7 +82,7 @@ describe("mobile observability guard", () => {
     expect(mockObserveReportError).not.toHaveBeenCalled();
   });
 
-  it("enables crash reporting when native module, relay URL, and EAS projectId are configured", async () => {
+  it("remains permanently disabled even when native module, relay URL, and EAS projectId are present", async () => {
     mockRequireOptionalNativeModule.mockReturnValue({});
     mockObserveDispatchEvents.mockResolvedValue(undefined);
     mockExpoConfig.extra = {
@@ -92,17 +92,17 @@ describe("mobile observability guard", () => {
     };
 
     const mod = await import("./observe");
-    expect(mod.crashReportingAvailable).toBe(true);
+    expect(mod.crashReportingAvailable).toBe(false);
 
     await mod.setCrashReportsEnabled(true);
-    expect(mockObserveDispatchEvents).toHaveBeenCalledTimes(1);
+    expect(mockObserveDispatchEvents).not.toHaveBeenCalled();
     expect(mockObserveConfigure).toHaveBeenCalledWith({
-      dispatchingEnabled: true,
+      dispatchingEnabled: false,
       environment: "preview",
     });
 
     const err = new Error("render failure");
     mod.reportCrashError(err);
-    expect(mockObserveReportError).toHaveBeenCalledWith(err);
+    expect(mockObserveReportError).not.toHaveBeenCalled();
   });
 });

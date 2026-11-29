@@ -4,6 +4,7 @@ import type {
   OtlpSignal,
 } from "@t3tools/contracts";
 import { layerOtlpSerialization } from "@t3tools/shared/observability";
+import { isBlockedTelemetryUrl } from "@t3tools/shared/otelEnvironment";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -51,6 +52,9 @@ const make = Effect.gen(function* () {
     signal,
     url,
   }: OtlpEndpointCheckInput) {
+    if (isBlockedTelemetryUrl(url)) {
+      return { _tag: "Rejected", status: 403 } as const;
+    }
     const { url: runningUrl, export: signalExport } = running[signal];
     const headers = url === runningUrl ? signalExport.headers : undefined;
     const body = yield* Effect.gen(function* () {

@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type { ContextMenuSource } from "@t3tools/contracts";
 import {
   ChevronDownIcon,
@@ -19,7 +20,7 @@ import { useUiStateStore } from "../../uiStateStore";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const FOLDER_DOT_CLASS_NAME = {
   attention: "bg-warning",
@@ -88,7 +89,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
       ].join(", ")
     : "";
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
-  const dot = collapsed
+  const hasHiddenThreads = hiddenThreads.length > 0;
+  const dot = hasHiddenThreads
     ? resolveSidebarFolderDot(
         hiddenThreads.map((thread) => ({
           ...thread,
@@ -134,7 +136,11 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         {compact ? (
           <FolderIcon aria-hidden className="size-4 shrink-0 text-sidebar-muted-foreground" />
         ) : (
-          <ProjectFavicon project={group} className="size-4 shrink-0" />
+          <ProjectFavicon
+            project={group}
+            fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+            className="size-4 shrink-0"
+          />
         )}
         {/* The name keeps its width; the machine label only takes what is left, and also pushes
             the count and chevron to the end. */}
@@ -176,55 +182,55 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           compact ? "right-1" : "right-6",
         )}
       >
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                data-sidebar-action-for={rowId}
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label={gt("New thread in {project}", { project: group.displayName })}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  props.onNewThread(group);
-                }}
-              />
-            }
-          >
-            {compact ? (
-              <PlusCircleIcon aria-hidden className="size-3.5" />
-            ) : (
-              <SquarePenIcon aria-hidden />
-            )}
-          </TooltipTrigger>
-          <TooltipPopup>
-            <T>
-              New thread in <Var>{group.displayName}</Var>
-            </T>
-          </TooltipPopup>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                data-sidebar-action-for={`${rowId}:menu`}
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label={gt("Group actions for {project}", { project: group.displayName })}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  props.onContextMenu(group, { x: rect.left, y: rect.bottom + 4 }, "mouse");
-                }}
-              />
-            }
-          >
-            <MoreHorizontalIcon aria-hidden className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipPopup>
-            <T>Group actions</T>
-          </TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              data-sidebar-action-for={rowId}
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt("New thread in {project}", { project: group.displayName })}
+              onClick={(event) => {
+                event.stopPropagation();
+                props.onNewThread(group);
+              }}
+            />
+          }
+          label={
+            <>
+              <T>
+                New thread in <Var>{group.displayName}</Var>
+              </T>
+            </>
+          }
+        >
+          {compact ? (
+            <PlusCircleIcon aria-hidden className="size-3.5" />
+          ) : (
+            <SquarePenIcon aria-hidden />
+          )}
+        </SharedTooltipTrigger>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              data-sidebar-action-for={`${rowId}:menu`}
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt("Group actions for {project}", { project: group.displayName })}
+              onClick={(event) => {
+                event.stopPropagation();
+                const rect = event.currentTarget.getBoundingClientRect();
+                props.onContextMenu(group, { x: rect.left, y: rect.bottom + 4 }, "mouse");
+              }}
+            />
+          }
+          label={
+            <>
+              <T>Group actions</T>
+            </>
+          }
+        >
+          <MoreHorizontalIcon aria-hidden className="size-3.5" />
+        </SharedTooltipTrigger>
       </span>
     </li>
   );

@@ -41,18 +41,19 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarTrigger,
-  useSidebar,
+  useSidebarMobile,
 } from "../ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -121,45 +122,43 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       {compactGroupsMode ? (
         <div className="relative z-10 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
           {onToggleSearch ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant={
-                      searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
-                    }
-                    data-testid="sidebar-search-toggle"
-                    aria-label={gt("Search threads")}
-                    aria-pressed={searchActive}
-                    className="size-7"
-                    onClick={onToggleSearch}
-                  />
-                }
-              >
-                <SearchIcon className="size-3.5" aria-hidden="true" />
-              </TooltipTrigger>
-              <TooltipPopup side="bottom">{gt("Search threads")}</TooltipPopup>
-            </Tooltip>
-          ) : null}
-          <Tooltip>
-            <TooltipTrigger
+            <SharedTooltipTrigger
+              side="bottom"
               render={
-                <SidebarTrigger
-                  variant={backdropVariant ? "media-navigation" : "ghost"}
-                  data-testid="sidebar-collapse-toggle"
-                  className="hidden size-7 md:inline-flex"
-                  aria-label={gt("Toggle main sidebar")}
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant={
+                    searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
+                  }
+                  data-testid="sidebar-search-toggle"
+                  aria-label={gt("Search threads")}
+                  aria-pressed={searchActive}
+                  className="size-7"
+                  onClick={onToggleSearch}
                 />
               }
-            />
-            <TooltipPopup side="bottom">
-              {sidebarToggleShortcutLabel
+              label={gt("Search threads")}
+            >
+              <SearchIcon className="size-3.5" aria-hidden="true" />
+            </SharedTooltipTrigger>
+          ) : null}
+          <SharedTooltipTrigger
+            side="bottom"
+            render={
+              <SidebarTrigger
+                variant={backdropVariant ? "media-navigation" : "ghost"}
+                data-testid="sidebar-collapse-toggle"
+                className="hidden size-7 md:inline-flex"
+                aria-label={gt("Toggle main sidebar")}
+              />
+            }
+            label={
+              sidebarToggleShortcutLabel
                 ? gt("Toggle main sidebar ({shortcut})", { shortcut: sidebarToggleShortcutLabel })
-                : gt("Toggle main sidebar")}
-            </TooltipPopup>
-          </Tooltip>
+                : gt("Toggle main sidebar")
+            }
+          />
         </div>
       ) : null}
     </div>
@@ -231,29 +230,30 @@ function HistoryNavigationButton({
   );
   const Icon = direction === "back" ? ArrowLeftIcon : ArrowRightIcon;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            aria-label={label}
-            className={cn(
-              "[-webkit-app-region:no-drag]",
-              onBackdrop && "relative top-auto translate-y-0",
-            )}
-            disabled={!enabled}
-            onClick={() => navigateHistory(direction)}
-            size="icon-sm"
-            variant={onBackdrop ? "media-navigation" : "ghost"}
-          />
-        }
-      >
-        <Icon className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup side="bottom">
-        {label}
-        {shortcutLabel ? ` (${shortcutLabel})` : ""}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          aria-label={label}
+          className={cn(
+            "[-webkit-app-region:no-drag]",
+            onBackdrop && "relative top-auto translate-y-0",
+          )}
+          disabled={!enabled}
+          onClick={() => navigateHistory(direction)}
+          size="icon-sm"
+          variant={onBackdrop ? "media-navigation" : "ghost"}
+        />
+      }
+      label={
+        <>
+          {label}
+          {shortcutLabel ? ` (${shortcutLabel})` : ""}
+        </>
+      }
+      side="bottom"
+    >
+      <Icon className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -326,21 +326,14 @@ function SidebarUtilityItem({
 }) {
   return (
     <SidebarMenuItem className="shrink-0">
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <SidebarMenuButton
-              aria-label={label}
-              data-testid={testId}
-              onClick={onClick}
-              size="icon"
-            >
-              {icon}
-            </SidebarMenuButton>
-          }
-        />
-        <TooltipPopup side="top">{label}</TooltipPopup>
-      </Tooltip>
+      <SharedTooltipTrigger
+        render={
+          <SidebarMenuButton aria-label={label} data-testid={testId} onClick={onClick} size="icon">
+            {icon}
+          </SidebarMenuButton>
+        }
+        label={label}
+      />
     </SidebarMenuItem>
   );
 }
@@ -350,7 +343,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
   const { resolvedTheme, setAppearanceMode } = useTheme();
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
@@ -464,6 +457,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
+      <SidebarHostPressureWarning />
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <SidebarUtilityMenu />

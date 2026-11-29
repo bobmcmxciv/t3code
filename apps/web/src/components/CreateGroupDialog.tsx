@@ -84,7 +84,7 @@ function CreateGroupDialog({ request }: { readonly request: CreateGroupDialogReq
     await handleNewThread(projectRef);
   };
 
-  const createNewProject = useNewProject(openCreatedGroup);
+  const createNewProject = useNewProject();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the name field once when the modal mounts
   useEffect(() => {
@@ -102,11 +102,14 @@ function CreateGroupDialog({ request }: { readonly request: CreateGroupDialogReq
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      const created = await createNewProject({
-        environmentId: targetEnvironmentId,
-        name: trimmedName,
-        publishTo: null,
-      });
+      const created = await createNewProject(
+        {
+          environmentId: targetEnvironmentId,
+          name: trimmedName,
+          publishTo: null,
+        },
+        openCreatedGroup,
+      );
       if (created) {
         closeCreateGroupDialog();
       }

@@ -17,8 +17,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
-import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -32,10 +31,6 @@ const TUNNEL_EDGE_PORT = 7844;
 const EDGE_CONNECT_TIMEOUT = Duration.seconds(5);
 const ENDPOINT_REQUEST_TIMEOUT = Duration.seconds(10);
 const ERROR_BODY_READ_TIMEOUT = Duration.seconds(2);
-// An IP literal, so the answer does not come from this machine's DNS, over HTTPS because
-// some networks intercept port 53.
-const PUBLIC_DNS_OVER_HTTPS = "https://1.1.1.1/dns-query";
-const PUBLIC_DNS_TIMEOUT = Duration.seconds(5);
 // cloudflared registers several connections within a few seconds; they are one change.
 const READINESS_CHANGE_DEBOUNCE = Duration.seconds(3);
 // Readiness changes miss failures and recoveries past cloudflared (DNS, origin, edge errors).
@@ -228,8 +223,6 @@ const DNS_ERROR_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_NONAME"]);
 // the resolver did not answer. glibc behind systemd-resolved can report NXDOMAIN as EBUSY.
 const NOT_FOUND_CODES = new Set(["ENOTFOUND", "EAI_NONAME", "EBUSY"]);
 
-const DnsJsonAnswer = Schema.Struct({ Status: Schema.Number });
-
 const canOpenTcp = (host: string, port: number) =>
   Effect.callback<boolean>((resume) => {
     const socket = NodeNet.connect({ host, port });
@@ -284,21 +277,9 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => null),
   );
 
-  // DNS JSON status 0 is NOERROR (the name exists, even with no A record) and 3 is NXDOMAIN.
-  const existsInPublicDns = Effect.fn("ConnectReachability.existsInPublicDns")(
-    function* (hostname: string) {
-      const response = yield* httpClient.get(PUBLIC_DNS_OVER_HTTPS, {
-        urlParams: { name: hostname, type: "A" },
-        headers: { accept: "application/dns-json" },
-      });
-      const { Status } = yield* HttpClientResponse.schemaBodyJson(DnsJsonAnswer)(response);
-      return Status === 0 ? true : Status === 3 ? false : null;
-    },
-    Effect.scoped,
-    Effect.timeoutOption(PUBLIC_DNS_TIMEOUT),
-    Effect.map(Option.getOrNull),
-    Effect.orElseSucceed(() => null),
-  );
+  // Disabled in hardened self-hosted fork: never query external Cloudflare DoH (1.1.1.1) with local/tunnel hostnames.
+  const existsInPublicDns = (_hostname: string): Effect.Effect<boolean | null> =>
+    Effect.succeed(null);
 
   const probeEndpoint = Effect.fn("ConnectReachability.probeEndpoint")(
     function* (hostname: string) {

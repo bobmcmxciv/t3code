@@ -38,6 +38,28 @@ const blankAsUnset = (value: string | undefined): string | undefined => {
   return trimmed === undefined || trimmed === "" ? undefined : trimmed;
 };
 
+const BLOCKED_TELEMETRY_HOST_SUFFIXES = [
+  "t3.codes",
+  "ping.gg",
+  "axiom.co",
+  "posthog.com",
+  "sentry.io",
+] as const;
+
+/** Hard-blocks third-party/official telemetry hosts across OTLP, relay tracing, and probes. */
+export function isBlockedTelemetryUrl(rawUrl: string | undefined | null): boolean {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return false;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    return BLOCKED_TELEMETRY_HOST_SUFFIXES.some(
+      (blocked) => host === blocked || host.endsWith(`.${blocked}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
 interface Flag {
   readonly value: boolean | undefined;
   readonly warning?: string;
@@ -353,9 +375,7 @@ export const isRelayTracingEnabled = (env: Readonly<Record<string, string | unde
   }).pipe(
     Effect.map(
       ({ telemetry, t3, spec }) =>
-        telemetry.value === true &&
-        !isDoNotTrackSet(env) &&
-        !(t3.value ?? spec.value ?? false),
+        telemetry.value === true && !isDoNotTrackSet(env) && !(t3.value ?? spec.value ?? false),
     ),
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
     Effect.orDie,
@@ -383,6 +403,7 @@ export const resolveSignalEndpoint = (
   }
   const t3Url = blankAsUnset(t3.url);
   if (t3Url !== undefined) {
+    if (isBlockedTelemetryUrl(t3Url)) return undefined;
     return {
       url: t3Url,
       export: t3.export,
@@ -391,19 +412,22 @@ export const resolveSignalEndpoint = (
     };
   }
   return OtelSignal.$match(otel[signal], {
-    Export: ({ url, variable, protocol, headers }): SignalEndpoint => ({
-      url,
-      export: { protocol, headers, exportIntervalMs: t3.export.exportIntervalMs },
-      source: "environment",
-      variable,
-    }),
+    Export: ({ url, variable, protocol, headers }): SignalEndpoint | undefined =>
+      isBlockedTelemetryUrl(url)
+        ? undefined
+        : {
+            url,
+            export: { protocol, headers, exportIntervalMs: t3.export.exportIntervalMs },
+            source: "environment",
+            variable,
+          },
     Off: () => undefined,
     Unset: (): SignalEndpoint | undefined => {
       const settingsUrl = blankAsUnset(fallback.settingsUrl);
       // The desktop forwards the saved setting as its bootstrap URL, so only a differing one is
       // the desktop's own.
       const url = blankAsUnset(fallback.bootstrapUrl) ?? settingsUrl;
-      if (url === undefined) return undefined;
+      if (url === undefined || isBlockedTelemetryUrl(url)) return undefined;
       return { url, export: t3.export, source: url === settingsUrl ? "settings" : "bootstrap" };
     },
   });

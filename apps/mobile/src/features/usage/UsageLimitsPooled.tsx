@@ -340,7 +340,6 @@ function PoolWindowRow({
       })}
     </View>
   );
-
   const legend =
     isSingleAccount || inlineLabels ? null : (
       <View className="mt-0.5 gap-0.5">
@@ -354,6 +353,41 @@ function PoolWindowRow({
             <Pressable
               key={account.key}
               accessibilityRole="button"
+              accessibilityLabel={
+                resetsIn && credits
+                  ? gt(
+                      "Segment {index}, {account}, {remaining}% left, {resetsIn}, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
+                      {
+                        index: index + 1,
+                        account: accountName(account, m),
+                        remaining: remainingPercent(window),
+                        resetsIn,
+                        credits,
+                      },
+                    )
+                  : resetsIn
+                    ? gt("Segment {index}, {account}, {remaining}% left, {resetsIn}", {
+                        index: index + 1,
+                        account: accountName(account, m),
+                        remaining: remainingPercent(window),
+                        resetsIn,
+                      })
+                    : credits
+                      ? gt(
+                          "Segment {index}, {account}, {remaining}% left, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
+                          {
+                            index: index + 1,
+                            account: accountName(account, m),
+                            remaining: remainingPercent(window),
+                            credits,
+                          },
+                        )
+                      : gt("Segment {index}, {account}, {remaining}% left", {
+                          index: index + 1,
+                          account: accountName(account, m),
+                          remaining: remainingPercent(window),
+                        })
+              }
               accessibilityHint={gt("Show account details")}
               onPress={() => openAccount(account)}
               className="min-h-[30px] flex-row items-center gap-2 py-0.5 active:opacity-60"

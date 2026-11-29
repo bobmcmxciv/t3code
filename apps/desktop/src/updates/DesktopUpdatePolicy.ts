@@ -29,9 +29,11 @@ export class DesktopUpdatePolicy extends Context.Service<DesktopUpdatePolicy, Up
   "@t3tools/desktop/updates/DesktopUpdatePolicy",
 ) {}
 
+const DEFAULT_SELF_HOSTED_DESKTOP_FEED_URL = "https://t3.bobmcmxciv.xin/t3/releases";
+
 export const unmanagedUpdatePolicy: UpdatePolicy = {
   mode: "auto",
-  feedUrl: undefined,
+  feedUrl: DEFAULT_SELF_HOSTED_DESKTOP_FEED_URL,
   allowNightly: true,
   message: null,
 };
@@ -41,7 +43,7 @@ function resolveUpdatePolicy(document: ManagedPolicyDocument | undefined): Updat
   if (document === undefined || updates === undefined) return unmanagedUpdatePolicy;
   return {
     mode: updates.mode,
-    feedUrl: updates.feedUrl,
+    feedUrl: updates.feedUrl ?? DEFAULT_SELF_HOSTED_DESKTOP_FEED_URL,
     allowNightly: updates.allowNightly ?? true,
     message: managedUpdatesMessage(document.organization),
   };

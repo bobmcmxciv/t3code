@@ -13,7 +13,10 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  groupIconFallbacks,
+  pickableProjectGroups,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
@@ -678,6 +681,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                           size={24}
                           projectTitle={selectionTarget.title}
                           workspaceRoot={selectionTarget.workspaceRoot}
+                          fallbackProjects={groupIconFallbacks(scope.projects, selectionTarget)}
                         />
                       }
                     />
@@ -703,6 +707,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                           size={20}
                           projectTitle={selectionTarget.title}
                           workspaceRoot={selectionTarget.workspaceRoot}
+                          fallbackProjects={groupIconFallbacks(scope.projects, selectionTarget)}
                         />
                       </View>
                       <View className="min-w-0 flex-1">

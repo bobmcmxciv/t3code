@@ -13,27 +13,28 @@ describe("faviconUrlForOrigin", () => {
 });
 
 describe("toolActivityFaviconUrl", () => {
-  it("uses the page origin instead of a third-party favicon service", () => {
-    expect(toolActivityFaviconUrl({ pageUrl: "https://example.com/docs/page?q=1" }, "light")).toBe(
-      "https://example.com/favicon.ico",
-    );
-    expect(toolActivityFaviconUrl({ pageUrl: "http://localhost:5173/app" }, "light")).toBe(
-      "http://localhost:5173/favicon.ico",
-    );
-  });
-
-  it("accepts provider-supplied image URLs but rejects extension URLs", () => {
+  it("never makes remote third-party favicon requests and only allows inline data URIs", () => {
+    expect(
+      toolActivityFaviconUrl({ pageUrl: "https://example.com/docs/page?q=1" }, "light"),
+    ).toBeNull();
+    expect(toolActivityFaviconUrl({ pageUrl: "http://localhost:5173/app" }, "light")).toBeNull();
     expect(
       toolActivityFaviconUrl(
         { pageUrl: "https://example.com/docs", faviconUrl: "https://example.com/icon.png" },
         "light",
       ),
-    ).toBe("https://example.com/icon.png");
+    ).toBeNull();
     expect(
       toolActivityFaviconUrl(
         { pageUrl: "https://example.com/docs", faviconUrl: "chrome-extension://example/_favicon/" },
         "light",
       ),
-    ).toBe("https://example.com/favicon.ico");
+    ).toBeNull();
+    expect(
+      toolActivityFaviconUrl(
+        { pageUrl: "https://example.com/docs", faviconUrl: "data:image/png;base64,abc=" },
+        "light",
+      ),
+    ).toBe("data:image/png;base64,abc=");
   });
 });

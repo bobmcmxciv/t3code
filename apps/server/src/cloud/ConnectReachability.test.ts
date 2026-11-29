@@ -419,22 +419,20 @@ describe("ConnectReachability DNS failures", () => {
     }),
   );
 
-  // A local "not found" cached before the relay published the record looks like a missing
-  // record. Public DNS tells them apart.
-  it.effect("says whether the name exists in public DNS", () =>
+  // Hardened fork disables Cloudflare 1.1.1.1 DoH probing so tunnel hostnames never leak externally.
+  it.effect("never queries Cloudflare 1.1.1.1 DoH on local DNS failures", () =>
     Effect.gen(function* () {
       using _connect = mockEdgeConnect();
-      for (const [lookupCode, dnsStatus, reason] of [
-        ["ENOTFOUND", 0, "old cached answer"],
-        ["ENOTFOUND", 3, "missing from public DNS"],
-        // The local resolver did not answer, so nothing it cached is to blame.
-        ["EAI_AGAIN", 0, "does not resolve from this machine"],
-      ] as const) {
+      let dohRequests = 0;
+      for (const lookupCode of ["ENOTFOUND", "EAI_AGAIN"] as const) {
         const layer = reachabilityLayer(
-          (request) =>
-            request.url.startsWith("https://1.1.1.1/dns-query")
-              ? Effect.succeed({ status: 200, body: JSON.stringify({ Status: dnsStatus }) })
-              : lookupFailed(lookupCode),
+          (request) => {
+            if (request.url.startsWith("https://1.1.1.1/dns-query")) {
+              dohRequests += 1;
+              return Effect.succeed({ status: 200, body: JSON.stringify({ Status: 0 }) });
+            }
+            return lookupFailed(lookupCode);
+          },
           () => Effect.succeed(false),
         );
         const result = yield* ConnectReachability.ConnectReachability.use(
@@ -442,9 +440,10 @@ describe("ConnectReachability DNS failures", () => {
         ).pipe(Effect.provide(layer));
         expect(result).toMatchObject({
           cause: "dns_failed",
-          reason: expect.stringContaining(reason),
+          reason: expect.stringContaining("does not resolve from this machine"),
         });
       }
+      expect(dohRequests).toBe(0);
     }),
   );
 });

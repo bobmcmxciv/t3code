@@ -4,10 +4,16 @@ import * as Layer from "effect/Layer";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "@effect/vitest";
 
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import { cliReleaseDownloadBaseUrl, cliReleaseIndexPageUrl } from "@t3tools/shared/cliRelease";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
-import { faviconUrlForOrigin } from "@t3tools/shared/favicon";
-import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
+import { faviconUrlForOrigin, toolActivityFaviconUrl } from "@t3tools/shared/favicon";
+import {
+  isBlockedTelemetryUrl,
+  isRelayTracingEnabled,
+  none as emptyOtelEnvironment,
+  resolveSignalEndpoint,
+} from "@t3tools/shared/otelEnvironment";
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import {
@@ -58,12 +64,34 @@ describe("self-hosted fork security and zero-telemetry hardening", () => {
     );
   });
 
-  it("never leaks hostnames to Google favicon service", () => {
+  it("never leaks hostnames to Google favicon service or third-party favicon endpoints", () => {
     expect(faviconUrlForOrigin("https://intranet.internal.corp/dashboard")).toBeNull();
     expect(faviconUrlForOrigin("https://github.com/bobmcmxciv/t3code")).toBeNull();
+    expect(
+      toolActivityFaviconUrl(
+        {
+          pageUrl: "https://github.com/bobmcmxciv/t3code",
+          faviconUrl: "https://github.githubassets.com/favicons/favicon.svg",
+        },
+        "dark",
+      ),
+    ).toBeNull();
+    expect(
+      toolActivityFaviconUrl(
+        {
+          pageUrl: "https://intranet.internal.corp/dashboard",
+          faviconUrl: "data:image/png;base64,iVBORw0KGgo=",
+        },
+        "light",
+      ),
+    ).toBe("data:image/png;base64,iVBORw0KGgo=");
   });
 
-  it("disables relay tracing by default and blocks Axiom endpoints", () => {
+  it("disables provider update background pings by default", () => {
+    expect(DEFAULT_SERVER_SETTINGS.enableProviderUpdateChecks).toBe(false);
+  });
+
+  it("disables relay tracing by default and blocks third-party telemetry OTLP endpoints", () => {
     expect(isRelayTracingEnabled({})).toBe(false);
     expect(
       resolveRelayClientTracingConfig({
@@ -73,6 +101,43 @@ describe("self-hosted fork security and zero-telemetry hardening", () => {
         T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN: "tok",
       }),
     ).toBeNull();
+    expect(isBlockedTelemetryUrl("https://ingest.t3.codes/batch/")).toBe(true);
+    expect(isBlockedTelemetryUrl("https://api.axiom.co/v1/traces")).toBe(true);
+    expect(isBlockedTelemetryUrl("https://us.i.posthog.com/batch/")).toBe(true);
+    expect(isBlockedTelemetryUrl("https://o123.ingest.sentry.io/api/1/envelope/")).toBe(true);
+    expect(isBlockedTelemetryUrl("https://ping.gg/ingest")).toBe(true);
+    expect(isBlockedTelemetryUrl("http://127.0.0.1:4318/v1/traces")).toBe(false);
+    expect(isBlockedTelemetryUrl("https://t3.bobmcmxciv.xin/otlp")).toBe(false);
+
+    const signalExport = {
+      protocol: "http/json" as const,
+      headers: undefined,
+      exportIntervalMs: 5000,
+    };
+    expect(
+      resolveSignalEndpoint(
+        emptyOtelEnvironment,
+        "traces",
+        { url: "https://api.axiom.co/v1/traces", export: signalExport },
+        { bootstrapUrl: undefined, settingsUrl: undefined },
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveSignalEndpoint(
+        emptyOtelEnvironment,
+        "metrics",
+        { url: undefined, export: signalExport },
+        { bootstrapUrl: undefined, settingsUrl: "https://ingest.t3.codes/v1/metrics" },
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveSignalEndpoint(
+        emptyOtelEnvironment,
+        "traces",
+        { url: "http://127.0.0.1:4318/v1/traces", export: signalExport },
+        { bootstrapUrl: undefined, settingsUrl: undefined },
+      )?.url,
+    ).toBe("http://127.0.0.1:4318/v1/traces");
   });
 
   it.effect("disables GitHub star probing and arbitrary repo starring via server credentials", () =>

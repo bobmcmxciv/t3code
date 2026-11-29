@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
+import { isBlockedTelemetryUrl } from "./otelEnvironment.ts";
 
 export interface RelayClientTracingConfig {
   readonly tracesUrl: string;
@@ -168,7 +169,7 @@ export function layer(
   resource: RelayClientTracingResource,
   options?: { readonly isEnabled?: () => boolean },
 ): Layer.Layer<never, never, HttpClient.HttpClient> {
-  if (config === null) {
+  if (config === null || isBlockedTelemetryUrl(config.tracesUrl)) {
     return Layer.succeed(RelayClientTracer, Option.none());
   }
 

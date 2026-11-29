@@ -3,8 +3,6 @@ import Constants from "expo-constants";
 
 type ObserveApi = typeof import("expo-observe").Observe;
 
-const relayUrl: unknown = Constants.expoConfig?.extra?.relay?.url;
-const easProjectId: unknown = Constants.expoConfig?.extra?.eas?.projectId;
 const appVariant: unknown = Constants.expoConfig?.extra?.appVariant;
 
 function checkNativeObserveModule(): boolean {
@@ -17,15 +15,9 @@ function checkNativeObserveModule(): boolean {
 
 const hasNativeObserveModule = checkNativeObserveModule();
 
-// Crash reporting requires the native ExpoObserve module, an EAS project ID, and a relay URL.
-// Self-hosted builds omit the upstream EAS project ID and exclude expo-observe from autolinking
-// so Android's ObservabilityManager never throws on startup.
-export const crashReportingAvailable =
-  hasNativeObserveModule &&
-  typeof relayUrl === "string" &&
-  relayUrl.trim() !== "" &&
-  typeof easProjectId === "string" &&
-  easProjectId.trim() !== "";
+// Crash reporting is permanently disabled in the self-hosted hardened fork so mobile clients
+// never upload telemetry or crash dumps via expo-observe.
+export const crashReportingAvailable = false;
 
 let observePromise: Promise<ObserveApi | null> | null = null;
 let loadedObserve: ObserveApi | null = null;
