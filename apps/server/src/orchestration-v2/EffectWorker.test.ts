@@ -121,6 +121,12 @@ function layerExecutorFor(input: {
         isLive: () => Effect.succeed(false),
         close: () => Effect.void,
         closeInstance: () => Effect.void,
+        restartInstance: () =>
+          Effect.succeed({
+            status: "not_running" as const,
+            releasedCount: 0,
+            busyThreadIds: [],
+          }),
         release: () => record("release"),
         detach: () => record("detach"),
         otherWorkingThreads: () => Effect.succeed([]),

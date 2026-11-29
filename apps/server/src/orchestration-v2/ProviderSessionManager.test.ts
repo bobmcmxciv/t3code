@@ -6141,3 +6141,184 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
     assert.isTrue(child?.capabilities?.has("device"));
   }),
 );
+
+it.effect(
+  "ProviderSessionManagerV2.restartInstance releases idle runtimes immediately and returns not_running when absent",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-restart-idle");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+
+        const absent = yield* manager.restartInstance({
+          instanceId: modelSelection.instanceId,
+          mode: "when_idle",
+        });
+        assert.deepEqual(absent, {
+          status: "not_running",
+          releasedCount: 0,
+          busyThreadIds: [],
+        });
+
+        yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        const restarted = yield* manager.restartInstance({
+          instanceId: modelSelection.instanceId,
+          mode: "when_idle",
+        });
+        assert.deepEqual(restarted, {
+          status: "restarted",
+          releasedCount: 1,
+          busyThreadIds: [],
+        });
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        const session = (yield* projectionStore.getThreadProjection(
+          threadId,
+        )).providerSessions.find((candidate) => candidate.id === providerSessionId);
+        assert.equal(session?.status, "stopped");
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2.restartInstance defers recycle when busy until turn completes and supports force",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-restart-busy");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: "native-restart-busy",
+        });
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId }),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+            text: "turn",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+
+        const deferred = yield* manager.restartInstance({
+          instanceId: modelSelection.instanceId,
+          mode: "when_idle",
+        });
+        assert.equal(deferred.status, "scheduled_after_idle");
+        assert.equal(deferred.releasedCount, 0);
+        assert.deepEqual(deferred.busyThreadIds, [threadId]);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(queue);
+        yield* Queue.offer(queue!, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-turn-restart-busy",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+
+        // Recycles immediately upon idle without waiting for the 60s idleTimeoutMs.
+        yield* TestClock.adjust("50 millis");
+        yield* Effect.yieldNow;
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+
+        // Force mode terminates a busy session immediately.
+        const runtime2 = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const runId2 = idAllocator.derive.run({ threadId, ordinal: 2 });
+        yield* runtime2.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId: runId2,
+          runOrdinal: 2,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId: runId2, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId: runId2 }),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 2 }),
+            text: "turn-2",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        const forced = yield* manager.restartInstance({
+          instanceId: modelSelection.instanceId,
+          mode: "force",
+        });
+        assert.deepEqual(forced, {
+          status: "restarted",
+          releasedCount: 1,
+          busyThreadIds: [],
+        });
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 2);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);

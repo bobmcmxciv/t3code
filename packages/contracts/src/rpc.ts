@@ -379,6 +379,8 @@ import {
   ServerConfig,
   ServerProviderUpdateError,
   ServerProviderUpdateInput,
+  ServerRestartProviderInput,
+  ServerRestartProviderResult,
   ServerLifecycleStreamEvent,
   ServerRemoveKeybindingInput,
   ServerRemoveKeybindingResult,
@@ -589,6 +591,7 @@ export const WS_METHODS = {
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
+  serverRestartProvider: "server.restartProvider",
   serverUpdateProvider: "server.updateProvider",
   serverUpdateServer: "server.updateServer",
   serverUpdateServerWithProgress: "server.updateServerWithProgress",
@@ -806,6 +809,12 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
     machineCatalog: Schema.optional(Schema.Boolean),
   }),
   success: ServerProviderUpdatedPayload,
+  error: Schema.Union([EnvironmentAuthorizationError, ProviderSetupError]),
+});
+
+export const WsServerRestartProviderRpc = Rpc.make(WS_METHODS.serverRestartProvider, {
+  payload: ServerRestartProviderInput,
+  success: ServerRestartProviderResult,
   error: Schema.Union([EnvironmentAuthorizationError, ProviderSetupError]),
 });
 
@@ -2494,6 +2503,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
+  WsServerRestartProviderRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,

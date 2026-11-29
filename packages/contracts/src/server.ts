@@ -1001,6 +1001,32 @@ export const ServerProviderUpdateInput = Schema.Struct({
 });
 export type ServerProviderUpdateInput = typeof ServerProviderUpdateInput.Type;
 
+export const ProviderRestartMode = Schema.Literals(["when_idle", "force"]);
+export type ProviderRestartMode = typeof ProviderRestartMode.Type;
+
+export const ProviderRestartStatus = Schema.Literals([
+  "restarted",
+  "scheduled_after_idle",
+  "not_running",
+]);
+export type ProviderRestartStatus = typeof ProviderRestartStatus.Type;
+
+export const ServerRestartProviderInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  mode: Schema.optional(ProviderRestartMode),
+  refresh: Schema.optional(Schema.Boolean),
+});
+export type ServerRestartProviderInput = typeof ServerRestartProviderInput.Type;
+
+export const ServerRestartProviderResult = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  status: ProviderRestartStatus,
+  releasedCount: Schema.Int,
+  busyThreadIds: Schema.Array(ThreadId),
+  refreshed: Schema.Boolean,
+});
+export type ServerRestartProviderResult = typeof ServerRestartProviderResult.Type;
+
 export class ServerProviderUpdateError extends Schema.TaggedError<ServerProviderUpdateError>()(
   "ServerProviderUpdateError",
   {

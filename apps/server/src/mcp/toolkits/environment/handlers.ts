@@ -1,7 +1,9 @@
 import { OrchestratorMcpFailure, type ServerSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -69,6 +71,34 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       return yield* scope.thread === undefined
         ? update
         : executor.withLock(scope.thread.threadId, update);
+    }),
+  ),
+  t3_provider_restart: McpToolAccess.writesEnvironment((params, check) =>
+    Effect.gen(function* () {
+      yield* check;
+      yield* access;
+      const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const outcome = yield* providerSessionManager
+        .restartInstance({
+          instanceId: params.instanceId,
+          mode: params.mode ?? "when_idle",
+        })
+        .pipe(Effect.mapError(unavailable));
+      let refreshed = false;
+      if (params.refresh !== false) {
+        yield* providerRegistry
+          .refreshInstance(params.instanceId)
+          .pipe(Effect.mapError(unavailable));
+        refreshed = true;
+      }
+      return {
+        instanceId: params.instanceId,
+        status: outcome.status,
+        releasedCount: outcome.releasedCount,
+        busyThreadIds: outcome.busyThreadIds,
+        refreshed,
+      };
     }),
   ),
 });

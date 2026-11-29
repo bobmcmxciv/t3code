@@ -40,7 +40,7 @@ import {
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
-import { PlusIcon } from "lucide-react";
+import { PlusIcon, RotateCwIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
@@ -583,6 +583,7 @@ export function EnvironmentProviderSettings({
   const canAddProvider =
     !readOnly && managedPolicy?.limits?.providers?.allowedDrivers?.length !== 0;
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canRefreshProviders = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);
@@ -600,6 +601,9 @@ export function EnvironmentProviderSettings({
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider, {
     reportFailure: false,
   });
+  const restartProviderCommand = useAtomCommand(serverEnvironment.restartProvider, {
+    reportFailure: false,
+  });
   const uninstallAcpRegistryManagedBinary = useAtomCommand(
     serverEnvironment.uninstallAcpRegistryManagedBinary,
     { reportFailure: false },
@@ -615,8 +619,12 @@ export function EnvironmentProviderSettings({
   const [updatingProviderInstanceIds, setUpdatingProviderInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());
+  const [restartingProviderInstanceIds, setRestartingProviderInstanceIds] = useState<
+    ReadonlySet<ProviderInstanceId>
+  >(() => new Set());
   const refreshingRef = useRef(false);
   const updatingInstanceIdsRef = useRef<Set<ProviderInstanceId>>(new Set());
+  const restartingInstanceIdsRef = useRef<Set<ProviderInstanceId>>(new Set());
 
   const acceptUrlAuthentication = useStableCallback(
     (instanceId: ProviderInstanceId, action: AcpRegistryUrlAuthAction) => {
@@ -729,6 +737,73 @@ export function EnvironmentProviderSettings({
         }
         const next = new Set(previous);
         next.delete(candidate.instanceId);
+        return next;
+      });
+    },
+  );
+
+  const restartProviderRuntime = useStableCallback(
+    async (instanceId: ProviderInstanceId, displayName: string) => {
+      if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+      if (restartingInstanceIdsRef.current.has(instanceId)) {
+        return;
+      }
+      restartingInstanceIdsRef.current.add(instanceId);
+      setRestartingProviderInstanceIds((previous) => new Set(previous).add(instanceId));
+
+      const result = await restartProviderCommand({
+        environmentId,
+        input: {
+          instanceId,
+          mode: "when_idle",
+          refresh: true,
+        },
+      });
+      if (result._tag === "Success") {
+        const outcome = result.value;
+        if (outcome.status === "restarted") {
+          toastManager.add({
+            type: "success",
+            title: gt("Restarted {provider} runtime", { provider: displayName }),
+            description: gt("The next turn will launch a fresh provider process."),
+          });
+        } else if (outcome.status === "scheduled_after_idle") {
+          toastManager.add({
+            type: "info",
+            title: gt("Scheduled {provider} runtime restart", { provider: displayName }),
+            description: gt(
+              "Waiting for {count} active thread(s) to finish before recycling the runtime.",
+              { count: outcome.busyThreadIds.length },
+            ),
+          });
+        } else {
+          toastManager.add({
+            type: "info",
+            title: gt("{provider} runtime is not running", { provider: displayName }),
+            description: gt("Provider status has been refreshed."),
+          });
+        }
+      } else if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not restart {provider} runtime", { provider: displayName }),
+            description:
+              error instanceof Error
+                ? (errorDisplayMessage(error, resolveNow) ?? error.message)
+                : gt("The provider runtime restart request failed."),
+          }),
+        );
+      }
+
+      restartingInstanceIdsRef.current.delete(instanceId);
+      setRestartingProviderInstanceIds((previous) => {
+        if (!previous.has(instanceId)) {
+          return previous;
+        }
+        const next = new Set(previous);
+        next.delete(instanceId);
         return next;
       });
     },
@@ -966,6 +1041,7 @@ export function EnvironmentProviderSettings({
   const actions: ProviderInstanceRowActions = {
     acceptUrlAuthentication,
     runProviderUpdate,
+    restartProviderRuntime,
     updateInstance,
     enableInstance,
     deleteInstance,
@@ -996,8 +1072,10 @@ export function EnvironmentProviderSettings({
         selected={mode === "list" && selectedRow?.instanceId === row.instanceId}
         readOnly={readOnly}
         canWriteSettings={canWriteSettings}
+        canManageProviders={canManageProviders}
         liveProvider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
+        isRestarting={restartingProviderInstanceIds.has(row.instanceId)}
         showProjectOverride={showProjectOverride}
         projectOverrideValue={
           showProjectOverride
@@ -1261,6 +1339,10 @@ interface ProviderInstanceRowActions {
     candidate: Pick<ProviderSettingsUpdateCandidate, "driver" | "instanceId">,
     targetVersion?: string,
   ) => Promise<void>;
+  readonly restartProviderRuntime: (
+    instanceId: ProviderInstanceId,
+    displayName: string,
+  ) => Promise<void>;
   readonly updateInstance: (
     instanceId: ProviderInstanceId,
     previous: ProviderInstanceConfig,
@@ -1299,8 +1381,10 @@ function ProviderInstanceRow({
   selected,
   readOnly,
   canWriteSettings,
+  canManageProviders,
   liveProvider,
   isUpdateDispatching,
+  isRestarting,
   showProjectOverride,
   projectOverrideValue,
   projectOverrideEffectiveEnabled,
@@ -1319,8 +1403,10 @@ function ProviderInstanceRow({
   readonly selected: boolean;
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
+  readonly canManageProviders: boolean;
   readonly liveProvider: ServerProvider | undefined;
   readonly isUpdateDispatching: boolean;
+  readonly isRestarting: boolean;
   readonly showProjectOverride: boolean;
   readonly projectOverrideValue: boolean | undefined;
   readonly projectOverrideEffectiveEnabled: boolean;
@@ -1462,13 +1548,48 @@ function ProviderInstanceRow({
           : undefined
       }
       headerAction={
-        mode === "editor" && isDefault && isDirty ? (
-          <SettingResetButton
-            ariaLabel={gt("Reset {provider} provider settings to default", {
-              provider: resetLabel,
-            })}
-            onClick={() => actions.resetDefaultInstance(driver)}
-          />
+        mode === "editor" ? (
+          <div className="flex items-center gap-1.5">
+            {!readOnly &&
+            canManageProviders &&
+            liveProvider?.installed &&
+            resolveProviderInstanceEnabled(instance) ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-testid="provider-restart-runtime-btn"
+                      disabled={isRestarting}
+                      onClick={() => {
+                        void actions.restartProviderRuntime(
+                          instanceId,
+                          providerInstanceName(instance),
+                        );
+                      }}
+                    >
+                      <RotateCwIcon className={cn("size-3.5", isRestarting && "animate-spin")} />
+                      <T>Restart runtime</T>
+                    </Button>
+                  }
+                />
+                <TooltipPopup side="bottom">
+                  {gt(
+                    "Recycle this provider's background process cleanly after active turns finish so updated credentials or config take effect.",
+                  )}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+            {isDefault && isDirty ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset {provider} provider settings to default", {
+                  provider: resetLabel,
+                })}
+                onClick={() => actions.resetDefaultInstance(driver)}
+              />
+            ) : null}
+          </div>
         ) : null
       }
       hiddenModels={hiddenModels}

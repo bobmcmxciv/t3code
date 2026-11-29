@@ -2597,6 +2597,41 @@ export const layerWsRpc = (
               }),
             ),
           ),
+        [WS_METHODS.serverRestartProvider]: (input) =>
+          Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                const outcome = yield* providerSessionManager
+                  .restartInstance({
+                    instanceId: input.instanceId,
+                    mode: input.mode ?? "when_idle",
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (error) =>
+                        new ProviderSetupError({
+                          instanceId: input.instanceId,
+                          operation: "restart-runtime",
+                          detail: error.message,
+                          cause: error,
+                        }),
+                    ),
+                  );
+                let refreshed = false;
+                if (input.refresh !== false) {
+                  yield* providerRegistry.refreshInstance(input.instanceId);
+                  refreshed = true;
+                }
+                return {
+                  instanceId: input.instanceId,
+                  status: outcome.status,
+                  releasedCount: outcome.releasedCount,
+                  busyThreadIds: outcome.busyThreadIds,
+                  refreshed,
+                };
+              }),
+            ),
+          ),
         [WS_METHODS.serverRefreshProviders]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {
@@ -2656,6 +2691,29 @@ export const layerWsRpc = (
                 );
                 providers = yield* providerRegistry.refreshInstance(instance.instanceId);
               }
+            }
+            if (
+              input.cwd === undefined &&
+              (input.refreshModels === true || input.reloadSecrets === true)
+            ) {
+              const targetInstanceIds =
+                input.instanceId !== undefined
+                  ? [input.instanceId]
+                  : providers
+                      .filter((provider) => provider.enabled && provider.installed)
+                      .map((provider) => provider.instanceId);
+              yield* Effect.forEach(
+                targetInstanceIds,
+                (targetInstanceId) =>
+                  providerSessionManager
+                    .restartInstance({
+                      instanceId: targetInstanceId,
+                      mode: "when_idle",
+                      detail: "Provider refreshed.",
+                    })
+                    .pipe(Effect.ignore({ log: true })),
+                { concurrency: "unbounded", discard: true },
+              );
             }
             const { instanceId, cwd } = input;
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {

@@ -1122,6 +1122,23 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "provider-restart": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Restarted {count} provider runtime} other {Restarted {count} provider runtimes}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to restart {count} provider runtime} other {Tried to restart {count} provider runtimes}}",
+              { count },
+            ),
+          );
+      break;
+    }
     case "theme-read": {
       const count = selected.length;
       label = done

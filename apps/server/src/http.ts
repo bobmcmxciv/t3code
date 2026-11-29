@@ -2,6 +2,7 @@ import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
@@ -62,8 +63,11 @@ import {
   failEnvironmentScopeRequired,
   failEnvironmentAuthInvalid,
   failEnvironmentInternal,
+  requireEnvironmentScope,
 } from "./auth/http.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
+import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import {
   browserApiCorsAllowedHeaders,
   browserApiCorsAllowedMethods,
@@ -410,6 +414,40 @@ export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
       Effect.fn("environment.metadata.descriptor")(function* (args) {
         yield* annotateEnvironmentRequest(args.endpoint.name);
         return yield* serverEnvironment.getDescriptor;
+      }, traceRelayRequest),
+    );
+  }),
+);
+
+export const layerProviderControlHttpApi = HttpApiBuilder.group(
+  EnvironmentHttpApi,
+  "providers",
+  Effect.fnUntraced(function* (handlers) {
+    const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+    return handlers.handle(
+      "restart",
+      Effect.fn("environment.providers.restart")(function* (args) {
+        yield* annotateEnvironmentRequest(args.endpoint.name);
+        yield* requireEnvironmentScope(AuthProvidersManageScope);
+        const outcome = yield* providerSessionManager
+          .restartInstance({
+            instanceId: args.payload.instanceId,
+            mode: args.payload.mode ?? "when_idle",
+          })
+          .pipe(Effect.catch((cause) => failEnvironmentInternal("internal_error", cause)));
+        let refreshed = false;
+        if (args.payload.refresh !== false) {
+          yield* providerRegistry.refreshInstance(args.payload.instanceId);
+          refreshed = true;
+        }
+        return {
+          instanceId: args.payload.instanceId,
+          status: outcome.status,
+          releasedCount: outcome.releasedCount,
+          busyThreadIds: outcome.busyThreadIds,
+          refreshed,
+        };
       }, traceRelayRequest),
     );
   }),

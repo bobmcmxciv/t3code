@@ -14,8 +14,10 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -63,6 +65,13 @@ it.effect("refuses a preferences update when the caller's turn ends while it wai
         updateSettings: () =>
           Ref.update(updates, (count) => count + 1).pipe(Effect.as(DEFAULT_SERVER_SETTINGS)),
       }),
+      Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+        restartInstance: () =>
+          Effect.succeed({ status: "not_running" as const, releasedCount: 0, busyThreadIds: [] }),
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        refreshInstance: () => Effect.succeed([]),
+      }),
     );
     yield* Effect.gen(function* () {
       const toolkit = yield* EnvironmentToolkit;
@@ -107,3 +116,84 @@ it("keeps agent feedback out of the preferences agents read and write", () => {
     Object.keys(EnvironmentToolkit.tools.t3_environment_preferences_update.parametersSchema.fields),
   ).not.toContain("agentFeedback");
 });
+
+it.effect("t3_provider_restart defaults to when_idle and refreshes provider status", () =>
+  Effect.gen(function* () {
+    const restartCalls = yield* Ref.make<
+      Array<{ readonly instanceId: ProviderInstanceId; readonly mode: string | undefined }>
+    >([]);
+    const refreshedInstances = yield* Ref.make<Array<ProviderInstanceId>>([]);
+    const targetInstanceId = ProviderInstanceId.make("codex");
+    const layerDependencies = Layer.mergeAll(
+      ThreadCommandExecutor.layer,
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId,
+        requestNamespace: "provider:restart",
+        thread: {
+          threadId,
+          providerSessionId: "provider:restart",
+          providerInstanceId: targetInstanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration" as const]),
+        issuedAt: 0,
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+      }),
+      Layer.mock(Environment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId,
+          label: "Test",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          capabilities: { repositoryIdentity: false },
+        }),
+      }),
+      Layer.mock(Settings.ServerSettingsService)({
+        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      }),
+      Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+        restartInstance: (input) =>
+          Ref.update(restartCalls, (calls) => [
+            ...calls,
+            { instanceId: input.instanceId, mode: input.mode },
+          ]).pipe(
+            Effect.as({
+              status: "scheduled_after_idle" as const,
+              releasedCount: 0,
+              busyThreadIds: [threadId],
+            }),
+          ),
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        refreshInstance: (instanceId) =>
+          Ref.update(refreshedInstances, (ids) => [...ids, instanceId]).pipe(Effect.as([])),
+      }),
+    );
+
+    yield* Effect.gen(function* () {
+      const toolkit = yield* EnvironmentToolkit;
+      const chunks = yield* toolkit
+        .handle("t3_provider_restart", { instanceId: targetInstanceId })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(chunks.at(-1)?.result).toEqual({
+        instanceId: targetInstanceId,
+        status: "scheduled_after_idle",
+        releasedCount: 0,
+        busyThreadIds: [threadId],
+        refreshed: true,
+      });
+      expect(yield* Ref.get(restartCalls)).toEqual([
+        { instanceId: targetInstanceId, mode: "when_idle" },
+      ]);
+      expect(yield* Ref.get(refreshedInstances)).toEqual([targetInstanceId]);
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(layerDependencies),
+        ),
+      ),
+    );
+  }),
+);

@@ -15,6 +15,8 @@ import {
   OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   ProviderInstanceId,
+  type ProviderRestartMode,
+  type ProviderRestartStatus,
   ProviderSessionId,
   type RunId,
   ThreadId,
@@ -269,6 +271,18 @@ export interface ProviderSessionManagerV2Shape {
   readonly closeInstance: (
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
+  readonly restartInstance: (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly mode?: ProviderRestartMode;
+    readonly detail?: string;
+  }) => Effect.Effect<
+    {
+      readonly status: ProviderRestartStatus;
+      readonly releasedCount: number;
+      readonly busyThreadIds: ReadonlyArray<ThreadId>;
+    },
+    ProviderSessionManagerV2Error
+  >;
   readonly release: (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
@@ -344,6 +358,8 @@ interface LiveSessionEntry {
   readonly busyTurns: ReadonlySet<string>;
   readonly idleFiber: Fiber.Fiber<void, never> | null;
   readonly pinnedSinceMs: number | null;
+  /** When true, release cleanly as soon as active turns and background work finish. */
+  readonly recycleWhenIdle: boolean;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
   readonly idleThreadUnloads: ReadonlyMap<ProviderThreadId, IdleThreadUnload>;
 }
@@ -1697,7 +1713,11 @@ export const layerWithOptions = (
                 pinnedForMs: now - pinnedSinceMs,
               });
               // Recheck on this fiber; scheduleIdleReleaseInternal would interrupt it and self-deadlock.
-              yield* Effect.sleep(Duration.millis(idleTimeoutFor(probedRuntime)));
+              yield* Effect.sleep(
+                entry.recycleWhenIdle
+                  ? Duration.seconds(2)
+                  : Duration.millis(idleTimeoutFor(probedRuntime)),
+              );
               return yield* releaseIfStillIdle(input);
             }
             yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
@@ -1721,7 +1741,8 @@ export const layerWithOptions = (
           // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
           yield* releaseEntry({
             providerSessionId: input.providerSessionId,
-            reason: "idle_timeout",
+            reason: entry.recycleWhenIdle ? "manual_shutdown" : "idle_timeout",
+            ...(entry.recycleWhenIdle ? { detail: "Provider runtime restarted after idle." } : {}),
             cancelIdleFiber: false,
             onlyIfIdleGeneration: input.generation,
           }).pipe(
@@ -1767,7 +1788,10 @@ export const layerWithOptions = (
 
         yield* cancelIdleFiber(entry.idleFiber);
         const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
+        const idleDelay = entry.recycleWhenIdle
+          ? Duration.zero
+          : Duration.millis(idleTimeoutFor(entry.runtime));
+        const idleFiber = yield* Effect.sleep(idleDelay).pipe(
           Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
           Effect.forkIn(layerScope),
         );
@@ -3384,6 +3408,7 @@ export const layerWithOptions = (
                 busyTurns: new Set(),
                 idleFiber: null,
                 pinnedSinceMs: null,
+                recycleWhenIdle: false,
                 idleThreadUnloads: new Map(),
               };
               yield* Ref.update(sessions, (current) => {
@@ -3484,6 +3509,158 @@ export const layerWithOptions = (
                   new ProviderSessionCloseError({
                     providerSessionId: ProviderSessionId.make(
                       `provider-session:provider-instance:${instanceId}`,
+                    ),
+                    cause,
+                  }),
+              ),
+            ),
+        ),
+        restartInstance: Effect.fn("ProviderSessionManager.restartInstance")(
+          function* (input) {
+            const mode = input.mode ?? "when_idle";
+            const detail =
+              input.detail ?? `Provider instance ${input.instanceId} runtime restarted.`;
+            const active = [...(yield* Ref.get(sessions)).values()].filter(
+              (entry) => entry.runtime.instanceId === input.instanceId,
+            );
+            if (active.length === 0) {
+              return {
+                status: "not_running" as const,
+                releasedCount: 0,
+                busyThreadIds: [],
+              };
+            }
+            if (mode === "force") {
+              const outcomes = yield* Effect.forEach(
+                active,
+                (entry) =>
+                  releaseEntry({
+                    providerSessionId: entry.runtime.providerSessionId,
+                    reason: "manual_shutdown",
+                    detail,
+                  }).pipe(Effect.exit),
+                { concurrency: "unbounded" },
+              );
+              const failure = outcomes.find(Exit.isFailure);
+              if (failure !== undefined && Exit.isFailure(failure)) {
+                return yield* Effect.failCause(failure.cause);
+              }
+              return {
+                status: "restarted" as const,
+                releasedCount: active.length,
+                busyThreadIds: [],
+              };
+            }
+
+            let releasedCount = 0;
+            let scheduledCount = 0;
+            const busyThreadIdSet = new Set<ThreadId>();
+            for (const entry of active) {
+              const providerSessionId = entry.runtime.providerSessionId;
+              const key = sessionKey(providerSessionId);
+              const marked = yield* Ref.modify(sessions, (current) => {
+                const existing = current.get(key);
+                if (existing === undefined || existing.scope !== entry.scope) {
+                  return [false, current] as const;
+                }
+                const updated = new Map(current);
+                updated.set(key, { ...existing, recycleWhenIdle: true });
+                return [true, updated] as const;
+              });
+              if (!marked) {
+                continue;
+              }
+              const hasPendingWork = Effect.gen(function* () {
+                const latestEntry = (yield* Ref.get(sessions)).get(key);
+                if (latestEntry === undefined || latestEntry.scope !== entry.scope) {
+                  return false;
+                }
+                const runtimePending =
+                  latestEntry.runtime.hasPendingBackgroundWork === undefined
+                    ? false
+                    : yield* latestEntry.runtime.hasPendingBackgroundWork.pipe(
+                        Effect.catchCause(() => Effect.succeed(false)),
+                      );
+                if (runtimePending) return true;
+                return Option.isSome(
+                  yield* Effect.findFirst(latestEntry.idleThreadUnloads.values(), ({ threadId }) =>
+                    delegatedChildArchive(threadId).pipe(
+                      Effect.map((child) => child === "awaiting_delivery"),
+                    ),
+                  ),
+                );
+              });
+
+              yield* releaseEntry({
+                providerSessionId,
+                reason: "manual_shutdown",
+                detail,
+                keepIfBusyOtherThan: {
+                  providerThreadIds: [],
+                  throughRunOrdinal: -1,
+                },
+                keepIf: hasPendingWork,
+              });
+
+              const afterEntry = (yield* Ref.get(sessions)).get(key);
+              if (afterEntry?.scope !== entry.scope) {
+                releasedCount += 1;
+                continue;
+              }
+              scheduledCount += 1;
+              if (afterEntry.supportsMultipleProviderThreads) {
+                const working = yield* Effect.filter(
+                  [...afterEntry.attachedThreadIds],
+                  (threadId) =>
+                    Effect.zipWith(
+                      projectionStore.getThreadRecords(threadId, ["runs"]),
+                      projectionStore.getThreadShell(threadId),
+                      ({ runs }, shell) =>
+                        runs.some((run) => WORKING_RUN_STATUSES.has(run.status)) ||
+                        (shell?.pendingBackgroundTasks?.length ?? 0) > 0,
+                    ).pipe(Effect.orElseSucceed(() => false)),
+                );
+                for (const threadId of working.length > 0
+                  ? working
+                  : [...afterEntry.attachedThreadIds]) {
+                  busyThreadIdSet.add(threadId);
+                }
+              } else {
+                for (const threadId of afterEntry.attachedThreadIds) {
+                  busyThreadIdSet.add(threadId);
+                }
+              }
+              if (afterEntry.busyTurns.size === 0) {
+                yield* scheduleIdleReleaseInternal(providerSessionId);
+              }
+            }
+            if (scheduledCount > 0) {
+              return {
+                status: "scheduled_after_idle" as const,
+                releasedCount,
+                busyThreadIds: [...busyThreadIdSet],
+              };
+            }
+            if (releasedCount > 0) {
+              return {
+                status: "restarted" as const,
+                releasedCount,
+                busyThreadIds: [],
+              };
+            }
+            return {
+              status: "not_running" as const,
+              releasedCount: 0,
+              busyThreadIds: [],
+            };
+          },
+          (effect, input) =>
+            effect.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderSessionCloseError({
+                    providerSessionId: ProviderSessionId.make(
+                      `provider-session:provider-instance:${input.instanceId}`,
                     ),
                     cause,
                   }),

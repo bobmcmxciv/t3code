@@ -216,6 +216,12 @@ function layerSessions(
       isLive: (providerSessionId) => Effect.succeed(providerSessionId === liveSessionId),
       close: () => Effect.void,
       closeInstance: () => Effect.void,
+      restartInstance: () =>
+        Effect.succeed({
+          status: "not_running" as const,
+          releasedCount: 0,
+          busyThreadIds: [],
+        }),
       release: () => Effect.void,
       detach: () => Effect.void,
       otherWorkingThreads: () => Effect.succeed([]),

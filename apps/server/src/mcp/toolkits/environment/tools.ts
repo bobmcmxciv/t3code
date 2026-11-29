@@ -4,14 +4,19 @@ import {
   ExecutionEnvironmentDescriptor,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  ProviderInstanceId,
+  ProviderRestartMode,
+  ServerRestartProviderResult,
   ServerSettings,
   ServerSettingsPatch,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -67,4 +72,25 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
   }),
   success: Schema.Struct(PreferenceFields),
 }).annotate(Tool.Destructive, true);
-export const EnvironmentToolkit = Toolkit.make(EnvironmentReadTool, EnvironmentPreferencesTool);
+const ProviderRestartTool = Tool.make("t3_provider_restart", {
+  ...shared,
+  dependencies: [
+    ...shared.dependencies,
+    ProviderSessionManager.ProviderSessionManagerV2,
+    ProviderRegistry.ProviderRegistry,
+  ],
+  description:
+    "Restart a provider instance's shared runtime (e.g. codex) without restarting T3 Code. Default mode='when_idle' recycles after active turns; 'force' stops immediately. Live full-access or default caller only.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    instanceId: ProviderInstanceId,
+    mode: Schema.optionalKey(ProviderRestartMode),
+    refresh: Schema.optionalKey(Schema.Boolean),
+  }),
+  success: ServerRestartProviderResult,
+}).annotate(Tool.Destructive, true);
+export const EnvironmentToolkit = Toolkit.make(
+  EnvironmentReadTool,
+  EnvironmentPreferencesTool,
+  ProviderRestartTool,
+);

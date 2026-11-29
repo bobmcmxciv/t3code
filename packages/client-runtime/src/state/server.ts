@@ -1772,6 +1772,10 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
       },
     }),
+    restartProvider: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:restart-provider",
+      tag: WS_METHODS.serverRestartProvider,
+    }),
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,
