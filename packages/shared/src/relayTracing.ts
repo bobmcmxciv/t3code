@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
-import { isBlockedTelemetryUrl } from "./otelEnvironment.ts";
+import { isBlockedTelemetryUrl } from "./telemetryBlocklist.ts";
 
 export interface RelayClientTracingConfig {
   readonly tracesUrl: string;

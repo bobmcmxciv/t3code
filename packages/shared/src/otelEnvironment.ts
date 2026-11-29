@@ -9,6 +9,9 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import type { OtlpEndpointSource } from "@t3tools/contracts";
 
 import { OtlpHeadersFromString, OtlpProtocol, type SignalExport } from "./observability.ts";
+import { isBlockedTelemetryUrl } from "./telemetryBlocklist.ts";
+
+export { isBlockedTelemetryUrl };
 
 type OtlpSignalName = "TRACES" | "METRICS" | "LOGS";
 
@@ -37,28 +40,6 @@ const blankAsUnset = (value: string | undefined): string | undefined => {
   const trimmed = value?.trim();
   return trimmed === undefined || trimmed === "" ? undefined : trimmed;
 };
-
-const BLOCKED_TELEMETRY_HOST_SUFFIXES = [
-  "t3.codes",
-  "ping.gg",
-  "axiom.co",
-  "posthog.com",
-  "sentry.io",
-] as const;
-
-/** Hard-blocks third-party/official telemetry hosts across OTLP, relay tracing, and probes. */
-export function isBlockedTelemetryUrl(rawUrl: string | undefined | null): boolean {
-  const trimmed = rawUrl?.trim();
-  if (!trimmed) return false;
-  try {
-    const host = new URL(trimmed).hostname.toLowerCase();
-    return BLOCKED_TELEMETRY_HOST_SUFFIXES.some(
-      (blocked) => host === blocked || host.endsWith(`.${blocked}`),
-    );
-  } catch {
-    return false;
-  }
-}
 
 interface Flag {
   readonly value: boolean | undefined;
