@@ -1070,10 +1070,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 </Animated.View>
                 <ComposerActionButton
                   size={usesLargeControls ? "large" : "regular"}
-                  // oxlint-disable-next-line t3code/no-untranslated-copy -- Chinese-only Companion G14 voice assistant trigger
-                  accessibilityLabel="G14 语音助手"
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- Chinese-only Hapi voice assistant trigger
+                  accessibilityLabel="Hapi 语音助手"
                   icon="headphones"
-                  disabled={isSubmissionLocked}
                   onPress={() => setVoiceSheetOpen(true)}
                 />
                 <ComposerDictationStartAction
