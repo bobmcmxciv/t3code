@@ -4,7 +4,7 @@ Pod::Spec.new do |s|
   s.summary = 'On-device Sherpa-ONNX offline neural TTS with real-time PCM streaming for Hapi Code.'
   s.author = 'Hapi Code'
   s.homepage = 'https://t3.bobmcmxciv.xin'
-  s.platform = :ios, '18.0'
+  s.platform = :ios, '16.4'
   s.source = { :path => '.' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
