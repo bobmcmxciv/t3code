@@ -54,7 +54,9 @@ export type CompanionVoiceEndpoint =
   | "catalog"
   | "preferences"
   | "tts"
+  | "tts-stream"
   | "summarize"
+  | "summarize-stream"
   | "session-assist"
   | "qa";
 
@@ -100,4 +102,60 @@ export function selectRecentVoiceSessionMessages(
     });
   }
   return out.reverse();
+}
+
+const SPEECH_SENTENCE_END = /[。！？!?；;\n]/;
+const SPEECH_SOFT_BREAK = /[，,：:]/;
+const SPEECH_SOFT_BREAK_MIN_BUFFER = 24;
+const SPEECH_SOFT_BREAK_MIN_PREFIX = 8;
+const SPEECH_PUNCT_ONLY = /^[\s。！？!?；;，,、：:.\-—…“”"'‘’()（）[\]【】]+$/;
+
+export function isSpeakableSpeechSegment(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length > 0 && !SPEECH_PUNCT_ONLY.test(trimmed);
+}
+
+/**
+ * Incrementally groups streaming text deltas into natural spoken sentences so TTS playback
+ * can begin on the very first clause without waiting for the entire response to finish.
+ */
+export class SpeechSentenceAccumulator {
+  private buffer = "";
+
+  push(delta: string): string[] {
+    if (!delta) return [];
+    this.buffer += delta;
+    const ready: string[] = [];
+    for (;;) {
+      const idx = this.findCutIndex(this.buffer);
+      if (idx === -1) break;
+      const segment = this.buffer.slice(0, idx + 1).trim();
+      this.buffer = this.buffer.slice(idx + 1);
+      if (isSpeakableSpeechSegment(segment)) {
+        ready.push(segment);
+      }
+    }
+    return ready;
+  }
+
+  flush(): string[] {
+    const rest = this.buffer.trim();
+    this.buffer = "";
+    return isSpeakableSpeechSegment(rest) ? [rest] : [];
+  }
+
+  private findCutIndex(text: string): number {
+    const hardIdx = text.search(SPEECH_SENTENCE_END);
+    if (hardIdx !== -1) return hardIdx;
+    if (text.length >= SPEECH_SOFT_BREAK_MIN_BUFFER) {
+      const softIdx = text.search(SPEECH_SOFT_BREAK);
+      if (softIdx >= SPEECH_SOFT_BREAK_MIN_PREFIX) return softIdx;
+    }
+    return -1;
+  }
+}
+
+export function splitTextIntoSpeechSentences(text: string): string[] {
+  const acc = new SpeechSentenceAccumulator();
+  return [...acc.push(text), ...acc.flush()];
 }

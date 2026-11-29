@@ -3,9 +3,11 @@ import { DEFAULT_COMPANION_PUBLIC_ORIGIN } from "@t3tools/shared/companionSubscr
 import {
   cleanTextForVoiceSpeech,
   resolveCompanionVoiceApiUrl,
+  splitTextIntoSpeechSentences,
   type CompanionVoiceAssistRequest,
   type CompanionVoiceAssistResponse,
   type CompanionVoiceCatalog,
+  type CompanionVoiceEndpoint,
   type CompanionVoiceSummarizeResponse,
 } from "@t3tools/shared/companionVoice";
 import { createAudioPlayer, type AudioPlayer, type AudioStatus } from "expo-audio";
@@ -27,9 +29,7 @@ export interface MobileG14VoiceSnapshot {
   readonly autoSpeak: boolean;
 }
 
-function mobileVoiceUrl(
-  endpoint: "catalog" | "preferences" | "tts" | "summarize" | "session-assist" | "qa",
-): string | null {
+function mobileVoiceUrl(endpoint: CompanionVoiceEndpoint): string | null {
   const configured =
     process.env.EXPO_PUBLIC_COMPANION_ORIGIN?.trim() || DEFAULT_COMPANION_PUBLIC_ORIGIN;
   return resolveCompanionVoiceApiUrl(endpoint, null, configured);
@@ -52,7 +52,8 @@ class MobileG14VoiceController {
   private activePlayer: AudioPlayer | null = null;
   private activePlayback: ReturnType<typeof createAudioPlaybackSession> | null = null;
   private activeSubscription: { remove(): void } | null = null;
-  private activeTempFile: ExpoFile | null = null;
+  private tempFiles = new Set<ExpoFile>();
+  private generation = 0;
   private catalogPromise: Promise<CompanionVoiceCatalog | null> | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
@@ -71,7 +72,7 @@ class MobileG14VoiceController {
     }
   }
 
-  private cleanupPlayback(): void {
+  private disposeCurrentPlayer(): void {
     if (this.activeSubscription) {
       try {
         this.activeSubscription.remove();
@@ -88,15 +89,28 @@ class MobileG14VoiceController {
       disposeAudioPlayer(this.activePlayer);
       this.activePlayer = null;
     }
-    if (this.activeTempFile) {
+  }
+
+  private deleteTempFile(file: ExpoFile | null | undefined): void {
+    if (!file) return;
+    this.tempFiles.delete(file);
+    try {
+      file.delete();
+    } catch {}
+  }
+
+  private cleanupPlayback(): void {
+    this.disposeCurrentPlayer();
+    for (const file of this.tempFiles) {
       try {
-        this.activeTempFile.delete();
+        file.delete();
       } catch {}
-      this.activeTempFile = null;
     }
+    this.tempFiles.clear();
   }
 
   stop(): void {
+    this.generation += 1;
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
@@ -175,6 +189,45 @@ class MobileG14VoiceController {
     return this.catalogPromise;
   }
 
+  private async playAudioFile(file: ExpoFile, gen: number): Promise<void> {
+    if (gen !== this.generation) return;
+    this.disposeCurrentPlayer();
+    const player = createAudioPlayer(file.uri, { updateInterval: 180 });
+    const playback = createAudioPlaybackSession(player);
+    this.activePlayer = player;
+    this.activePlayback = playback;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        this.disposeCurrentPlayer();
+        if (err) reject(err);
+        else resolve();
+      };
+
+      this.activeSubscription = player.addListener(
+        "playbackStatusUpdate",
+        (status: AudioStatus) => {
+          if (gen !== this.generation) {
+            finish();
+            return;
+          }
+          if (status.didJustFinish) {
+            finish();
+          } else if (status.playbackState === "failed") {
+            finish(new Error("设备播放 G14 音频失败"));
+          }
+        },
+      );
+
+      void playback.play().catch((playErr: unknown) => {
+        finish(playErr instanceof Error ? playErr : new Error("启动音频播放失败"));
+      });
+    });
+  }
+
   async speak(
     id: string,
     rawText: string,
@@ -193,6 +246,7 @@ class MobileG14VoiceController {
     }
 
     this.stop();
+    const gen = this.generation;
     const controller = new AbortController();
     this.abortController = controller;
     const voice = options?.voice || this.snapshot.selectedVoice || "typhon";
@@ -207,7 +261,7 @@ class MobileG14VoiceController {
             method: "POST",
             credentials: "include",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ text: trimmed, maxChars: 220 }),
+            body: JSON.stringify({ text: trimmed, maxChars: 260 }),
             signal: controller.signal,
           });
           if (sumRes.status === 401 || sumRes.status === 403) {
@@ -225,97 +279,108 @@ class MobileG14VoiceController {
               spokenText = sumData.summary.trim();
             }
           } else {
-            spokenText = cleanTextForVoiceSpeech(trimmed, 220) || trimmed.slice(0, 220);
+            spokenText = cleanTextForVoiceSpeech(trimmed, 260) || trimmed.slice(0, 260);
           }
         } else {
-          spokenText = cleanTextForVoiceSpeech(trimmed, 220) || trimmed.slice(0, 220);
+          spokenText = cleanTextForVoiceSpeech(trimmed, 260) || trimmed.slice(0, 260);
         }
       }
 
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || gen !== this.generation) return;
       const ttsUrl = mobileVoiceUrl("tts");
       if (!ttsUrl) {
         this.update({ status: "error", activeId: null, error: "未配置 Companion 语音地址" });
         return;
       }
 
-      this.update({ status: "synthesizing", activeId: id, error: null });
-      const ttsRes = await fetch(ttsUrl, {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: spokenText, voice }),
-        signal: controller.signal,
-      });
-
-      if (ttsRes.status === 401 || ttsRes.status === 403) {
-        this.update({
-          status: "error",
-          activeId: null,
-          authRequired: true,
-          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
-        });
+      const sentences = splitTextIntoSpeechSentences(spokenText);
+      if (sentences.length === 0) {
+        this.update({ status: "idle", activeId: null });
         return;
       }
-      if (!ttsRes.ok) {
-        const errBody = (await ttsRes.json().catch(() => ({}))) as { error?: string };
-        this.update({
-          status: "error",
-          activeId: null,
-          error: errBody.error || `G14 语音合成失败 (HTTP ${ttsRes.status})`,
-        });
-        return;
-      }
-
-      const wavBytes = new Uint8Array(await ttsRes.arrayBuffer());
-      if (controller.signal.aborted) return;
 
       const { File, Paths } = await import("expo-file-system");
-      const tempFile = new File(Paths.cache, `g14-tts-${Date.now()}.wav`);
-      tempFile.write(wavBytes);
-      this.activeTempFile = tempFile;
 
-      const player = createAudioPlayer(tempFile.uri, { updateInterval: 250 });
-      const playback = createAudioPlaybackSession(player);
-      this.activePlayer = player;
-      this.activePlayback = playback;
-
-      this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
-
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const finish = (err?: Error) => {
-          if (settled) return;
-          settled = true;
-          this.cleanupPlayback();
-          if (this.snapshot.activeId === id) {
-            this.update(
-              err
-                ? { status: "error", activeId: null, error: err.message }
-                : { status: "idle", activeId: null },
-            );
-          }
-          if (err) reject(err);
-          else resolve();
-        };
-
-        this.activeSubscription = player.addListener(
-          "playbackStatusUpdate",
-          (status: AudioStatus) => {
-            if (status.didJustFinish) {
-              finish();
-            } else if (status.playbackState === "failed") {
-              finish(new Error("设备播放 G14 音频失败"));
-            }
-          },
-        );
-
-        void playback.play().catch((playErr: unknown) => {
-          finish(playErr instanceof Error ? playErr : new Error("启动音频播放失败"));
+      const fetchSentenceFile = async (
+        sentence: string,
+        idx: number,
+      ): Promise<{ ok: true; file: ExpoFile } | { ok: false; authRequired?: boolean; error?: string }> => {
+        const ttsRes = await fetch(ttsUrl, {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: sentence, voice }),
+          signal: controller.signal,
         });
-      });
+        if (ttsRes.status === 401 || ttsRes.status === 403) {
+          return {
+            ok: false,
+            authRequired: true,
+            error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
+          };
+        }
+        if (!ttsRes.ok) {
+          const errBody = (await ttsRes.json().catch(() => ({}))) as { error?: string };
+          return {
+            ok: false,
+            error: errBody.error || `G14 语音合成失败 (HTTP ${ttsRes.status})`,
+          };
+        }
+        const wavBytes = new Uint8Array(await ttsRes.arrayBuffer());
+        if (controller.signal.aborted || gen !== this.generation) {
+          return { ok: false };
+        }
+        const tempFile = new File(Paths.cache, `g14-tts-${gen}-${idx}-${Date.now()}.wav`);
+        tempFile.write(wavBytes);
+        this.tempFiles.add(tempFile);
+        return { ok: true, file: tempFile };
+      };
+
+      this.update({ status: "synthesizing", activeId: id, error: null });
+
+      // Sentence-pipelined concurrent prefetch: synthesize & play sentence[0] immediately,
+      // while prefetching sentence[i + 1] in the background for seamless multi-sentence playback.
+      let pendingFetch: ReturnType<typeof fetchSentenceFile> | null = fetchSentenceFile(
+        sentences[0]!,
+        0,
+      );
+
+      for (let i = 0; i < sentences.length; i += 1) {
+        if (controller.signal.aborted || gen !== this.generation) return;
+        const currentResult = await pendingFetch!;
+        if (controller.signal.aborted || gen !== this.generation) return;
+
+        if (!currentResult.ok) {
+          this.cleanupPlayback();
+          if (currentResult.error) {
+            this.update({
+              status: "error",
+              activeId: null,
+              authRequired: Boolean(currentResult.authRequired),
+              error: currentResult.error,
+            });
+          }
+          return;
+        }
+
+        // Kick off prefetch for the next sentence right before starting playback of the current one
+        pendingFetch =
+          i + 1 < sentences.length ? fetchSentenceFile(sentences[i + 1]!, i + 1) : null;
+
+        this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
+        try {
+          await this.playAudioFile(currentResult.file, gen);
+        } finally {
+          this.deleteTempFile(currentResult.file);
+        }
+      }
+
+      if (gen === this.generation && this.snapshot.activeId === id) {
+        this.cleanupPlayback();
+        this.update({ status: "idle", activeId: null });
+      }
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || gen !== this.generation) return;
       this.cleanupPlayback();
       this.update({
         status: "error",

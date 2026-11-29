@@ -2,9 +2,12 @@
 import {
   cleanTextForVoiceSpeech,
   resolveCompanionVoiceApiUrl,
+  SpeechSentenceAccumulator,
+  splitTextIntoSpeechSentences,
   type CompanionVoiceAssistRequest,
   type CompanionVoiceAssistResponse,
   type CompanionVoiceCatalog,
+  type CompanionVoiceEndpoint,
   type CompanionVoiceSummarizeResponse,
 } from "@t3tools/shared/companionVoice";
 import { useSyncExternalStore } from "react";
@@ -24,6 +27,9 @@ export interface G14VoiceSnapshot {
 
 const STORAGE_VOICE_KEY = "hapi_g14_voice_id";
 const STORAGE_AUTO_SPEAK_KEY = "hapi_g14_auto_speak";
+const INITIAL_JITTER_BUFFER_SEC = 0.28;
+const DISCONTINUITY_FADE_SEC = 0.003;
+const DEFAULT_PCM_SAMPLE_RATE = 16000;
 
 function readStorage(key: string): string | null {
   try {
@@ -41,14 +47,25 @@ function writeStorage(key: string, value: string): void {
   } catch {}
 }
 
-function voiceUrl(
-  endpoint: "catalog" | "preferences" | "tts" | "summarize" | "session-assist" | "qa",
-): string | null {
+function voiceUrl(endpoint: CompanionVoiceEndpoint): string | null {
   return resolveCompanionVoiceApiUrl(
     endpoint,
     typeof window !== "undefined" ? window.location.origin : null,
     (import.meta.env.VITE_COMPANION_ORIGIN as string | undefined) ?? null,
   );
+}
+
+function createBrowserAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const Ctor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return null;
+  try {
+    return new Ctor();
+  } catch {
+    return null;
+  }
 }
 
 class G14VoiceController {
@@ -67,6 +84,10 @@ class G14VoiceController {
   private abortController: AbortController | null = null;
   private activeAudio: HTMLAudioElement | null = null;
   private activeObjectUrl: string | null = null;
+  private activeAudioCtx: AudioContext | null = null;
+  private activeSources = new Set<AudioBufferSourceNode>();
+  private nextStartTime = 0;
+  private generation = 0;
   private catalogPromise: Promise<CompanionVoiceCatalog | null> | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
@@ -101,9 +122,26 @@ class G14VoiceController {
       } catch {}
       this.activeObjectUrl = null;
     }
+    for (const src of this.activeSources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {}
+    }
+    this.activeSources.clear();
+    if (this.activeAudioCtx) {
+      const ctx = this.activeAudioCtx;
+      this.activeAudioCtx = null;
+      try {
+        void ctx.close();
+      } catch {}
+    }
+    this.nextStartTime = 0;
   }
 
   stop(): void {
+    this.generation += 1;
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
@@ -190,6 +228,359 @@ class G14VoiceController {
     return this.catalogPromise;
   }
 
+  private schedulePcmChunk(
+    ctx: AudioContext,
+    samples: Float32Array,
+    sampleRate: number,
+    gen: number,
+  ): void {
+    if (gen !== this.generation || samples.length === 0) return;
+    const buffer = ctx.createBuffer(1, samples.length, sampleRate);
+    const ch = buffer.getChannelData(0);
+    ch.set(samples);
+
+    const now = ctx.currentTime;
+    const isFreshBurst = this.nextStartTime <= now + 0.02;
+    const startAt = isFreshBurst ? now + INITIAL_JITTER_BUFFER_SEC : this.nextStartTime;
+
+    if (isFreshBurst) {
+      const fadeSamples = Math.min(
+        samples.length,
+        Math.max(1, Math.round(sampleRate * DISCONTINUITY_FADE_SEC)),
+      );
+      for (let i = 0; i < fadeSamples; i += 1) {
+        const gain = 0.5 - 0.5 * Math.cos((Math.PI * i) / fadeSamples);
+        ch[i] = (ch[i] ?? 0) * gain;
+      }
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    this.activeSources.add(source);
+    source.onended = () => {
+      this.activeSources.delete(source);
+    };
+    source.start(startAt);
+    this.nextStartTime = startAt + buffer.duration;
+  }
+
+  private async waitForAudioDrain(ctx: AudioContext, gen: number): Promise<void> {
+    while (gen === this.generation) {
+      const remainingSec = this.nextStartTime - ctx.currentTime;
+      if (this.activeSources.size === 0 && remainingSec <= 0.02) {
+        return;
+      }
+      const waitMs = Math.min(250, Math.max(40, Math.ceil(remainingSec * 1000)));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, waitMs);
+      });
+    }
+  }
+
+  private async streamSentencePcm(
+    ctx: AudioContext,
+    text: string,
+    voice: string,
+    id: string,
+    gen: number,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const streamUrl = voiceUrl("tts-stream");
+    if (!streamUrl) {
+      throw new Error("未配置 Companion 语音地址");
+    }
+
+    if (this.snapshot.status !== "speaking") {
+      this.update({ status: "synthesizing", activeId: id, error: null });
+    }
+
+    const res = await fetch(streamUrl, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text, voice }),
+      signal,
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      this.update({
+        status: "error",
+        activeId: null,
+        authRequired: true,
+        error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
+      });
+      return false;
+    }
+
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errBody.error || `G14 流式语音合成失败 (HTTP ${res.status})`);
+    }
+
+    if (!res.body) {
+      throw new Error("当前浏览器不支持流式音频读取");
+    }
+
+    const parsedRate = Number(res.headers.get("x-sample-rate") || DEFAULT_PCM_SAMPLE_RATE);
+    const sampleRate =
+      Number.isFinite(parsedRate) && parsedRate >= 8000 && parsedRate <= 96000
+        ? parsedRate
+        : DEFAULT_PCM_SAMPLE_RATE;
+
+    if (ctx.state === "suspended") {
+      await ctx.resume().catch(() => {});
+    }
+
+    const reader = res.body.getReader();
+    let carryByte: number | null = null;
+    let firstAudioSeen = false;
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (signal.aborted || gen !== this.generation) {
+          await reader.cancel().catch(() => {});
+          return false;
+        }
+        if (!value || value.byteLength === 0) continue;
+
+        let bytes = value;
+        if (carryByte !== null) {
+          const merged = new Uint8Array(1 + value.byteLength);
+          merged[0] = carryByte;
+          merged.set(value, 1);
+          bytes = merged;
+          carryByte = null;
+        }
+        if ((bytes.byteLength & 1) === 1) {
+          carryByte = bytes[bytes.byteLength - 1] ?? null;
+          bytes = bytes.subarray(0, bytes.byteLength - 1);
+        }
+
+        const sampleCount = bytes.byteLength >> 1;
+        if (sampleCount === 0) continue;
+
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const floats = new Float32Array(sampleCount);
+        for (let i = 0; i < sampleCount; i += 1) {
+          floats[i] = view.getInt16(i * 2, true) / 32768;
+        }
+
+        if (!firstAudioSeen) {
+          firstAudioSeen = true;
+          this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
+        }
+        this.schedulePcmChunk(ctx, floats, sampleRate, gen);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return true;
+  }
+
+  private async produceSummarizedSentences(
+    rawText: string,
+    gen: number,
+    signal: AbortSignal,
+    onSentence: (sentence: string) => void,
+  ): Promise<boolean> {
+    const streamUrl = voiceUrl("summarize-stream");
+    if (streamUrl && typeof ReadableStream !== "undefined") {
+      const res = await fetch(streamUrl, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: rawText, maxChars: 260 }),
+        signal,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        this.update({
+          status: "error",
+          activeId: null,
+          authRequired: true,
+          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
+        });
+        return false;
+      }
+
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        const acc = new SpeechSentenceAccumulator();
+        let lineBuffer = "";
+        let emittedAny = false;
+
+        const emit = (sentences: readonly string[]) => {
+          for (const s of sentences) {
+            emittedAny = true;
+            onSentence(s);
+          }
+        };
+
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (signal.aborted || gen !== this.generation) {
+              await reader.cancel().catch(() => {});
+              return false;
+            }
+            lineBuffer += decoder.decode(value, { stream: true });
+            const lines = lineBuffer.split(/\r?\n/);
+            lineBuffer = lines.pop() ?? "";
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith("data:")) continue;
+              const payloadStr = line.slice(5).trim();
+              if (!payloadStr) continue;
+              try {
+                const payload = JSON.parse(payloadStr) as {
+                  delta?: string;
+                  done?: boolean;
+                };
+                if (payload.delta) {
+                  emit(acc.push(payload.delta));
+                }
+                if (payload.done) {
+                  emit(acc.flush());
+                }
+              } catch {}
+            }
+          }
+          lineBuffer += decoder.decode();
+          for (const rawLine of lineBuffer.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            try {
+              const payload = JSON.parse(line.slice(5).trim()) as { delta?: string };
+              if (payload.delta) emit(acc.push(payload.delta));
+            } catch {}
+          }
+          emit(acc.flush());
+        } finally {
+          reader.releaseLock();
+        }
+
+        if (emittedAny) return true;
+      }
+    }
+
+    // Fallback when streaming summary endpoint is unavailable or produced empty text
+    const fallbackText = cleanTextForVoiceSpeech(rawText, 260) || rawText.slice(0, 260);
+    for (const sentence of splitTextIntoSpeechSentences(fallbackText)) {
+      onSentence(sentence);
+    }
+    return true;
+  }
+
+  private async speakBufferedFallback(
+    id: string,
+    trimmed: string,
+    voice: string,
+    summarize: boolean,
+    controller: AbortController,
+  ): Promise<void> {
+    let spokenText = trimmed;
+    if (summarize) {
+      this.update({ status: "summarizing", activeId: id, error: null });
+      const sumUrl = voiceUrl("summarize");
+      if (sumUrl) {
+        const sumRes = await fetch(sumUrl, {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: trimmed, maxChars: 220 }),
+          signal: controller.signal,
+        });
+        if (sumRes.status === 401 || sumRes.status === 403) {
+          this.update({
+            status: "error",
+            activeId: null,
+            authRequired: true,
+            error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
+          });
+          return;
+        }
+        if (sumRes.ok) {
+          const sumData = (await sumRes.json()) as CompanionVoiceSummarizeResponse;
+          if (sumData.summary?.trim()) {
+            spokenText = sumData.summary.trim();
+          }
+        } else {
+          spokenText = cleanTextForVoiceSpeech(trimmed, 220) || trimmed.slice(0, 220);
+        }
+      } else {
+        spokenText = cleanTextForVoiceSpeech(trimmed, 220) || trimmed.slice(0, 220);
+      }
+    }
+
+    if (controller.signal.aborted) return;
+    const ttsUrl = voiceUrl("tts");
+    if (!ttsUrl) {
+      this.update({ status: "error", activeId: null, error: "未配置 Companion 语音地址" });
+      return;
+    }
+
+    this.update({ status: "synthesizing", activeId: id, error: null });
+    const ttsRes = await fetch(ttsUrl, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: spokenText, voice }),
+      signal: controller.signal,
+    });
+
+    if (ttsRes.status === 401 || ttsRes.status === 403) {
+      this.update({
+        status: "error",
+        activeId: null,
+        authRequired: true,
+        error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
+      });
+      return;
+    }
+    if (!ttsRes.ok) {
+      const errBody = (await ttsRes.json().catch(() => ({}))) as { error?: string };
+      this.update({
+        status: "error",
+        activeId: null,
+        error: errBody.error || `G14 语音合成失败 (HTTP ${ttsRes.status})`,
+      });
+      return;
+    }
+
+    const wavBlob = await ttsRes.blob();
+    if (controller.signal.aborted) return;
+
+    const objectUrl = URL.createObjectURL(wavBlob);
+    const audio = new Audio(objectUrl);
+    this.activeObjectUrl = objectUrl;
+    this.activeAudio = audio;
+
+    this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
+
+    await new Promise<void>((resolve, reject) => {
+      audio.onended = () => {
+        this.cleanupAudio();
+        if (this.snapshot.activeId === id) {
+          this.update({ status: "idle", activeId: null });
+        }
+        resolve();
+      };
+      audio.onerror = () => {
+        this.cleanupAudio();
+        reject(new Error("浏览器播放 G14 音频失败"));
+      };
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise.catch(reject);
+      }
+    });
+  }
+
   async speak(
     id: string,
     rawText: string,
@@ -199,115 +590,126 @@ class G14VoiceController {
     if (!trimmed) return;
 
     // Toggle off if tapping the currently active message
-    if (this.snapshot.activeId === id && this.snapshot.status !== "idle" && this.snapshot.status !== "error") {
+    if (
+      this.snapshot.activeId === id &&
+      this.snapshot.status !== "idle" &&
+      this.snapshot.status !== "error"
+    ) {
       this.stop();
       return;
     }
 
     this.stop();
+    const gen = this.generation;
     const controller = new AbortController();
     this.abortController = controller;
     const voice = options?.voice || this.snapshot.selectedVoice || "typhon";
+    const summarize = options?.summarize !== false;
+
+    const audioCtx =
+      typeof ReadableStream !== "undefined" ? createBrowserAudioContext() : null;
+
+    if (!audioCtx) {
+      try {
+        await this.speakBufferedFallback(id, trimmed, voice, summarize, controller);
+      } catch (err) {
+        if (controller.signal.aborted || gen !== this.generation) return;
+        this.cleanupAudio();
+        this.update({
+          status: "error",
+          activeId: null,
+          error: err instanceof Error ? err.message : "G14 语音播报失败",
+        });
+      } finally {
+        if (this.abortController === controller) {
+          this.abortController = null;
+        }
+      }
+      return;
+    }
+
+    this.activeAudioCtx = audioCtx;
+    this.nextStartTime = 0;
+    void audioCtx.resume().catch(() => {});
 
     try {
-      let spokenText = trimmed;
-      if (options?.summarize !== false) {
-        this.update({ status: "summarizing", activeId: id, error: null });
-        const sumUrl = voiceUrl("summarize");
-        if (sumUrl) {
-          const sumRes = await fetch(sumUrl, {
-            method: "POST",
-            credentials: "include",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ text: trimmed, maxChars: 220 }),
-            signal: controller.signal,
-          });
-          if (sumRes.status === 401 || sumRes.status === 403) {
-            this.update({
-              status: "error",
-              activeId: null,
-              authRequired: true,
-              error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
-            });
-            return;
-          }
-          if (sumRes.ok) {
-            const sumData = (await sumRes.json()) as CompanionVoiceSummarizeResponse;
-            if (sumData.summary?.trim()) {
-              spokenText = sumData.summary.trim();
+      const sentenceQueue: string[] = [];
+      let producerDone = false;
+      let wakeConsumer: (() => void) | null = null;
+
+      const notifyConsumer = () => {
+        if (wakeConsumer) {
+          const fn = wakeConsumer;
+          wakeConsumer = null;
+          fn();
+        }
+      };
+
+      const enqueueSentence = (sentence: string) => {
+        if (!sentence.trim()) return;
+        sentenceQueue.push(sentence);
+        notifyConsumer();
+      };
+
+      const consumerPromise = (async (): Promise<boolean> => {
+        for (;;) {
+          while (sentenceQueue.length === 0) {
+            if (producerDone || controller.signal.aborted || gen !== this.generation) {
+              return true;
             }
-          } else {
-            spokenText = cleanTextForVoiceSpeech(trimmed, 220) || trimmed.slice(0, 220);
+            await new Promise<void>((resolve) => {
+              wakeConsumer = resolve;
+            });
           }
+          const nextSentence = sentenceQueue.shift();
+          if (!nextSentence) continue;
+          const ok = await this.streamSentencePcm(
+            audioCtx,
+            nextSentence,
+            voice,
+            id,
+            gen,
+            controller.signal,
+          );
+          if (!ok) return false;
+        }
+      })();
+
+      let producerOk = true;
+      try {
+        if (summarize) {
+          this.update({ status: "summarizing", activeId: id, error: null });
+          producerOk = await this.produceSummarizedSentences(
+            trimmed,
+            gen,
+            controller.signal,
+            enqueueSentence,
+          );
         } else {
-          spokenText = cleanTextForVoiceSpeech(trimmed, 220) || trimmed.slice(0, 220);
-        }
-      }
-
-      if (controller.signal.aborted) return;
-      const ttsUrl = voiceUrl("tts");
-      if (!ttsUrl) {
-        this.update({ status: "error", activeId: null, error: "未配置 Companion 语音地址" });
-        return;
-      }
-
-      this.update({ status: "synthesizing", activeId: id, error: null });
-      const ttsRes = await fetch(ttsUrl, {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: spokenText, voice }),
-        signal: controller.signal,
-      });
-
-      if (ttsRes.status === 401 || ttsRes.status === 403) {
-        this.update({
-          status: "error",
-          activeId: null,
-          authRequired: true,
-          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音播报",
-        });
-        return;
-      }
-      if (!ttsRes.ok) {
-        const errBody = (await ttsRes.json().catch(() => ({}))) as { error?: string };
-        this.update({
-          status: "error",
-          activeId: null,
-          error: errBody.error || `G14 语音合成失败 (HTTP ${ttsRes.status})`,
-        });
-        return;
-      }
-
-      const wavBlob = await ttsRes.blob();
-      if (controller.signal.aborted) return;
-
-      const objectUrl = URL.createObjectURL(wavBlob);
-      const audio = new Audio(objectUrl);
-      this.activeObjectUrl = objectUrl;
-      this.activeAudio = audio;
-
-      this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
-
-      await new Promise<void>((resolve, reject) => {
-        audio.onended = () => {
-          this.cleanupAudio();
-          if (this.snapshot.activeId === id) {
-            this.update({ status: "idle", activeId: null });
+          const sentences = splitTextIntoSpeechSentences(trimmed);
+          for (const s of sentences) {
+            enqueueSentence(s);
           }
-          resolve();
-        };
-        audio.onerror = () => {
-          this.cleanupAudio();
-          reject(new Error("浏览器播放 G14 音频失败"));
-        };
-        const playPromise = audio.play();
-        if (playPromise && typeof playPromise.then === "function") {
-          playPromise.catch(reject);
         }
-      });
+      } finally {
+        producerDone = true;
+        notifyConsumer();
+      }
+
+      const consumerOk = await consumerPromise;
+      if (!producerOk || !consumerOk || controller.signal.aborted || gen !== this.generation) {
+        return;
+      }
+
+      await this.waitForAudioDrain(audioCtx, gen);
+      if (gen === this.generation) {
+        this.cleanupAudio();
+        if (this.snapshot.activeId === id) {
+          this.update({ status: "idle", activeId: null });
+        }
+      }
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || gen !== this.generation) return;
       this.cleanupAudio();
       this.update({
         status: "error",

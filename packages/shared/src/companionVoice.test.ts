@@ -5,12 +5,20 @@ import {
   cleanTextForVoiceSpeech,
   resolveCompanionVoiceApiUrl,
   selectRecentVoiceSessionMessages,
+  SpeechSentenceAccumulator,
+  splitTextIntoSpeechSentences,
 } from "./companionVoice.ts";
 
 describe("companionVoice", () => {
   it("resolves Companion voice endpoints with default origin and subdomain preservation", () => {
     expect(resolveCompanionVoiceApiUrl("tts", null, null)).toBe(
       `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/tts`,
+    );
+    expect(resolveCompanionVoiceApiUrl("tts-stream", null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/tts-stream`,
+    );
+    expect(resolveCompanionVoiceApiUrl("summarize-stream", null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/summarize-stream`,
     );
     expect(
       resolveCompanionVoiceApiUrl("session-assist", "https://mac.t3.bobmcmxciv.xin", null),
@@ -19,6 +27,25 @@ describe("companionVoice", () => {
       "https://t3.example.com/_portal/api/voice/catalog",
     );
     expect(resolveCompanionVoiceApiUrl("tts", "http://127.0.0.1:3773", "")).toBeNull();
+  });
+
+  it("splits long speech into natural sentences and soft-break clauses while ignoring punctuation-only noise", () => {
+    expect(splitTextIntoSpeechSentences("已完成升级。请测试流式播报！。。。")).toEqual([
+      "已完成升级。",
+      "请测试流式播报！",
+    ]);
+
+    const longClause =
+      "现在长段回复不再等待整段语音合成完毕，而是边生成边通过网络传输音频流并立即播放";
+    expect(splitTextIntoSpeechSentences(longClause)).toEqual([
+      "现在长段回复不再等待整段语音合成完毕，",
+      "而是边生成边通过网络传输音频流并立即播放",
+    ]);
+
+    const acc = new SpeechSentenceAccumulator();
+    expect(acc.push("第一句还没")).toEqual([]);
+    expect(acc.push("说完。第二句")).toEqual(["第一句还没说完。"]);
+    expect(acc.flush()).toEqual(["第二句"]);
   });
 
   it("strips code fences, links, and markdown noise for spoken playback", () => {

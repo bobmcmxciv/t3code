@@ -64,12 +64,6 @@ export const COMPANION_PROVIDER_BRANDS: Readonly<Record<string, CompanionBrandTh
     shortCode: "GK",
     nativeDriver: "grok",
   },
-  antigravity: {
-    label: "Antigravity",
-    color: "#4285F4",
-    shortCode: "AG",
-    nativeDriver: "antigravity",
-  },
   glm: {
     label: "智谱 GLM",
     color: "#6366F1",
@@ -167,11 +161,15 @@ export function resolveCompanionOrigin(
   return null;
 }
 
+const EXCLUDED_COMPANION_SUBSCRIPTION_PROVIDERS = new Set([
+  "antigravity",
+  "antigravity-acp",
+  "google-antigravity",
+]);
+
 /**
- * Filters centralized Companion subscriptions so providers already rendered by T3's native
- * UsageLimits pools (e.g. codex, antigravity) are never duplicated, while bringing all other
- * imported subscriptions (Claude Pro, SuperGrok, Zhipu GLM, DeepSeek, Kimi, Devin, etc.)
- * seamlessly into T3's official Usage UI.
+ * Filters Companion subscriptions to exclude providers already rendered by native pools or
+ * excluded from the custom Companion panel (antigravity), deduplicating by provider + account.
  */
 export function filterCompanionSubscriptionsForOfficialUsage(
   cards: ReadonlyArray<CompanionSubscriptionCard>,
@@ -181,7 +179,7 @@ export function filterCompanionSubscriptionsForOfficialUsage(
   const result: CompanionSubscriptionCard[] = [];
   for (const card of cards) {
     const provider = card.provider.trim().toLowerCase();
-    if (!provider) continue;
+    if (!provider || EXCLUDED_COMPANION_SUBSCRIPTION_PROVIDERS.has(provider)) continue;
     const brand = COMPANION_PROVIDER_BRANDS[provider];
     if (brand?.nativeDriver && existingNativeDrivers.has(brand.nativeDriver)) {
       continue;

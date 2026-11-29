@@ -58,12 +58,18 @@ describe("companionSubscriptions", () => {
     ]);
   });
 
-  it("keeps codex and antigravity from Companion when native T3 pools have none", () => {
+  it("excludes antigravity from Companion subscriptions even when native T3 pools have none", () => {
     const filtered = filterCompanionSubscriptionsForOfficialUsage(
-      [card("openai-codex"), card("antigravity"), card("glm")],
+      [
+        card("openai-codex"),
+        card("antigravity"),
+        card("antigravity-acp"),
+        card("google-antigravity"),
+        card("glm"),
+      ],
       new Set(),
     );
-    expect(filtered.map((item) => item.provider)).toEqual(["openai-codex", "antigravity", "glm"]);
+    expect(filtered.map((item) => item.provider)).toEqual(["openai-codex", "glm"]);
   });
 
   it("resolves same-origin URL on configured companion subdomains and falls back cleanly", () => {
