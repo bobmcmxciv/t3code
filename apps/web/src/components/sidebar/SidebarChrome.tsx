@@ -267,7 +267,7 @@ function SidebarBrand({
   const gt = useGT();
   return (
     <Link
-      aria-label={compactGroupsMode ? gt("BOBuddy home") : gt("T3 Code home")}
+      aria-label={compactGroupsMode ? gt("BOBuddy home") : gt("Hapi Code home")}
       data-testid={compactGroupsMode ? "sidebar-brand-bobuddy" : undefined}
       className={cn(
         "relative z-10 hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
@@ -298,8 +298,12 @@ function BobuddyBrandMark() {
 
 function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
-    <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
-      <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
+    <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium tracking-tight">
+      <T3Wordmark aria-hidden className="h-[1.35cap] w-auto shrink-0" />
+      <span className="font-semibold">
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+        {"Hapi"}
+      </span>
       <span
         className={cn(
           "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",

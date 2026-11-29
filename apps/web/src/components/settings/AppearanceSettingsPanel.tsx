@@ -187,7 +187,7 @@ export function AppearanceSettingsPanel() {
           {...searchableSetting("interface-view")}
           devicePreference
           description={gt(
-            "Switch between the new compact BOBuddy layout and the classic T3 workspace view.",
+            "Switch between the new compact BOBuddy layout and the classic Hapi Code workspace view.",
           )}
           resetAction={
             settings.boringSidebarEnabled || !settings.compactGroupsSidebarEnabled ? (
