@@ -11,6 +11,10 @@
       "types": "./src/companionSubscriptions.ts",
       "import": "./src/companionSubscriptions.ts"
     },
+    "./companionVoice": {
+      "types": "./src/companionVoice.ts",
+      "import": "./src/companionVoice.ts"
+    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"

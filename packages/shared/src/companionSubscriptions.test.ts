@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   companionRemainingPercent,
+  DEFAULT_COMPANION_PUBLIC_ORIGIN,
   filterCompanionSubscriptionsForOfficialUsage,
   formatCompanionResetCountdown,
   resolveCompanionPortalUrl,
@@ -92,6 +93,12 @@ describe("companionSubscriptions", () => {
       "https://node1.t3.example.com/_portal/",
     );
     expect(resolveCompanionPortalUrl("t3code://app", "")).toBeNull();
+    expect(resolveCompanionPortalUrl(null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/`,
+    );
+    expect(resolveCompanionSubscriptionsUrl(null, undefined)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/subscriptions`,
+    );
   });
 
   it("computes remaining percent and countdown labels cleanly", () => {

@@ -123,6 +123,10 @@ import {
   ComposerDictationStatus,
   ComposerDictationToolbar,
 } from "../voice-input/ComposerDictationControl";
+import {
+  CompanionVoiceSheet,
+  type MobileVoiceFeedMessage,
+} from "../voice/CompanionVoiceSheet";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
 import type { ExistingThreadSettingsRouteParams } from "./ThreadSettingsSheet";
@@ -194,6 +198,7 @@ export interface ThreadComposerProps {
   ) => Promise<MessageId | null>;
   readonly onShowUsageLimits: (report: UsageLimitsReport | null) => void;
   readonly canSwitchProvider: boolean;
+  readonly voiceAssistantMessages?: readonly MobileVoiceFeedMessage[];
   readonly onHeightChange?: (height: number) => void;
   readonly onEditorFocusChange?: (focused: boolean) => void;
 }
@@ -478,6 +483,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
   const [compactRowWidth, setCompactRowWidth] = useState(0);
+  const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
   const compactAttachmentLimit = compactRowWidth >= 500 ? 3 : 1;
   // Animate only while typing; a thread switch or restored draft lands in place.
   const compactEditor = useCompactComposerEditor(
@@ -1062,6 +1068,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {compactControl}
                   {modelControl}
                 </Animated.View>
+                <ComposerActionButton
+                  size={usesLargeControls ? "large" : "regular"}
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- Chinese-only Companion G14 voice assistant trigger
+                  accessibilityLabel="G14 语音助手"
+                  icon="headphones"
+                  disabled={isSubmissionLocked}
+                  onPress={() => setVoiceSheetOpen(true)}
+                />
                 <ComposerDictationStartAction
                   size={usesLargeControls ? "large" : "regular"}
                   state={voiceInput.state}
@@ -1179,6 +1193,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
       <VideoPreviewModal source={previewVideo} onRequestClose={closePreview} />
       <FilePreviewModal source={previewFile} onRequestClose={closePreview} />
+      <CompanionVoiceSheet
+        visible={voiceSheetOpen}
+        onClose={() => setVoiceSheetOpen(false)}
+        threadId={String(props.selectedThread.id)}
+        threadTitle={props.selectedThread.title || null}
+        messages={props.voiceAssistantMessages ?? []}
+        canSendToThread={props.canOperateThread && !isSubmissionLocked}
+        onFillComposer={(text) => setComposerDraftText(composerDraftKey, text)}
+        onSendInstruction={async (text) => {
+          setComposerDraftText(composerDraftKey, text);
+          await props.onSendMessage();
+        }}
+      />
     </Animated.View>
   );
 };

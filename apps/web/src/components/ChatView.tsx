@@ -308,6 +308,7 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { CompanionVoiceBar } from "./chat/CompanionVoiceBar";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
@@ -3864,6 +3865,25 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {!embedded && composerMounted ? (
+                      <CompanionVoiceBar
+                        environmentId={environmentId}
+                        threadId={activeThreadId}
+                        threadTitle={activeThread?.title ?? null}
+                        projectTitle={activeProject?.title ?? null}
+                        messages={timelineEntries.flatMap((entry) =>
+                          entry.kind === "message" ? [entry.message] : [],
+                        )}
+                        canSendToThread={
+                          canOperateThread && isServerThread && activeThreadId !== null
+                        }
+                        onSendInstruction={sendAppMessageStable}
+                        onFillComposer={(text) => {
+                          setComposerDraftPrompt(composerDraftTarget, text);
+                          scheduleComposerFocusStable();
+                        }}
+                      />
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

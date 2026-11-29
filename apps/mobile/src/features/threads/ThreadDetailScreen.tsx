@@ -1953,6 +1953,19 @@ function ThreadDetailBody(
                         connectionState={props.connectionStateLabel}
                         environmentLabel={props.environmentLabel}
                         selectedThread={props.selectedThread}
+                        voiceAssistantMessages={selectedThreadFeed.flatMap((entry) =>
+                          entry.type === "message" &&
+                          (entry.message.role === "user" || entry.message.role === "assistant")
+                            ? [
+                                {
+                                  id: String(entry.message.id),
+                                  role: entry.message.role,
+                                  text: entry.message.text,
+                                  streaming: entry.message.streaming,
+                                },
+                              ]
+                            : [],
+                        )}
                         compactBeforeSend={props.compactBeforeSend ?? null}
                         hasCompactableConversation={
                           hasCompactableConversation && !props.isCompacting

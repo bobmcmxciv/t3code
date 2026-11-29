@@ -1,5 +1,9 @@
 /* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion Portal screen */
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_COMPANION_PUBLIC_ORIGIN,
+  resolveCompanionOrigin as resolveSharedCompanionOrigin,
+} from "@t3tools/shared/companionSubscriptions";
 import { useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
@@ -21,8 +25,10 @@ function resolveCompanionOrigin(): string | null {
       return null;
     }
   }
-  const origin = process.env.EXPO_PUBLIC_COMPANION_ORIGIN?.trim().replace(/\/+$/, "");
-  return origin || null;
+  const explicitOrigin = process.env.EXPO_PUBLIC_COMPANION_ORIGIN?.trim().replace(/\/+$/, "");
+  return (
+    resolveSharedCompanionOrigin(null, explicitOrigin || DEFAULT_COMPANION_PUBLIC_ORIGIN) ?? null
+  );
 }
 
 function resolveCompanionPortalUrl(): string | null {

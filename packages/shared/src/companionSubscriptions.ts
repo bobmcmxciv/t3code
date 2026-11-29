@@ -26,7 +26,7 @@ export interface CompanionBrandTheme {
   readonly nativeDriver?: string;
 }
 
-export const DEFAULT_COMPANION_PUBLIC_ORIGIN = "";
+export const DEFAULT_COMPANION_PUBLIC_ORIGIN = "https://t3.bobmcmxciv.xin";
 
 function normalizeOrigin(raw?: string | null): string | null {
   const trimmed = (raw ?? "").trim();
