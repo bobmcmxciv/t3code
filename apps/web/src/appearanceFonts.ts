@@ -98,7 +98,13 @@ export function applyAppearanceFontVariables(
     root.style.setProperty("--list-marker-sans", `${(markerWidth / PROBE_FONT_SIZE).toFixed(3)}em`);
   }
 
-  root.style.fontSize = `${clampInterfaceFontSize(preferences.sizeInterface)}px`;
+  const interfaceSize = clampInterfaceFontSize(preferences.sizeInterface);
+  if (interfaceSize === DEFAULT_INTERFACE_FONT_SIZE) {
+    // Allow CSS fluid rem scaling on html (clamp(... + vw)) when using the default interface size.
+    root.style.removeProperty("font-size");
+  } else {
+    root.style.fontSize = `${interfaceSize}px`;
+  }
   root.style.setProperty(
     "--font-size-prompt",
     preferences.separate ? `${clampPromptFontSize(preferences.sizePrompt)}px` : "var(--text-sm)",
