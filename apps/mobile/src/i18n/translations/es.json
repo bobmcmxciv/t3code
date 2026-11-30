@@ -5812,5 +5812,12 @@
   "ad208e3e32c85029": "Ocultar todo",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Llamadas a herramientas en el chat",
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "0d50b5bfe7151ece": "Could not download file",
+  "62128b9cce0e7e30": "Downloaded to device",
+  "82af0f7ae1b14ea2": "Saved to {path}",
+  "f99b76383b5395af": "This file format cannot be previewed as text. Download it to your device or open it in another app.",
+  "540122feb17278ab": "Downloading...",
+  "20c2a6de248b0ce8": "Download to device",
+  "9990c0a79c7014f2": "Opening..."
 }

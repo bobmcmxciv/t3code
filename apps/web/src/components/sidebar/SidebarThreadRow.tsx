@@ -89,7 +89,10 @@ import {
   useEnvironmentScope,
   useEnvironmentScopeDenied,
 } from "../../state/session";
-import { formatRelativeTime, parseTimestampDate } from "../../timestampFormat";
+import {
+  formatSidebarThreadTimeLabel,
+  parseTimestampDate,
+} from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
@@ -172,9 +175,7 @@ export type SidebarProviderEntry = Pick<
   | "models"
 >;
 function compactSidebarTimeLabel(timestamp: string, nowMs: number, resolve: MessageResolver) {
-  const parts = formatRelativeTime(timestamp, nowMs, resolve);
-  if (parts === null) return "";
-  return parts.suffix === null ? resolve(msg("now", { $context: "relative time" })) : parts.value;
+  return formatSidebarThreadTimeLabel(timestamp, nowMs, resolve);
 }
 
 function PendingSyncLabel() {

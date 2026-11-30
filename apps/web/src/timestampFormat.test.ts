@@ -4,6 +4,7 @@ import {
   formatChatTimestampTooltip,
   formatDateTimeTimestamp,
   formatDayAwareTimestamp,
+  formatSidebarThreadTimeLabel,
   formatUpcomingTimestamp,
 } from "./timestampFormat";
 
@@ -127,5 +128,20 @@ describe("timestamps after the system time zone changes", () => {
     expect(formatChatTimestampTooltip(monthEnd, "12-hour")).toBe(
       `${timeIn(monthEnd, "Asia/Bangkok")}, 1st November 2026`,
     );
+  });
+
+  it("keeps relative labels for recent sidebar threads and formats older ones as last conversation date", () => {
+    using _zone = useTimeZone("Asia/Shanghai");
+    const now = Date.parse("2026-11-30T12:00:00+08:00");
+    expect(formatSidebarThreadTimeLabel("2026-11-30T11:59:30+08:00", now)).toBe("now");
+    expect(formatSidebarThreadTimeLabel("2026-11-30T11:45:00+08:00", now)).toBe("15m");
+    expect(formatSidebarThreadTimeLabel("2026-11-30T09:00:00+08:00", now)).toBe("3h");
+    expect(formatSidebarThreadTimeLabel("2026-11-27T12:00:00+08:00", now)).toBe("3d");
+    expect(formatSidebarThreadTimeLabel("2026-11-24T12:00:01+08:00", now)).toBe("5d");
+    // >= 7 days in same calendar year -> MM-DD
+    expect(formatSidebarThreadTimeLabel("2026-11-23T12:00:00+08:00", now)).toBe("11-23");
+    expect(formatSidebarThreadTimeLabel("2026-08-05T08:00:00+08:00", now)).toBe("08-05");
+    // Previous year -> YYYY-MM-DD
+    expect(formatSidebarThreadTimeLabel("2025-12-03T18:30:00+08:00", now)).toBe("2025-12-03");
   });
 });

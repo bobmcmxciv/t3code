@@ -137,6 +137,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { UNASSIGNED_GROUP_PROJECT_ID } from "../lib/unassignedGroupDraft";
 import { openCreateGroupDialog } from "./CreateGroupDialog";
+import { openLocalFolderPicker } from "./LocalFolderPickerDialog";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -1154,7 +1155,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
   const openAddProjectCommandPalette = () => {
     if (isMobile) setOpenMobile(false);
-    openCommandPalette({ open: "add-project" });
+    openLocalFolderPicker({ environmentId: environmentScopeId });
   };
   const routeThreadRef = resolveActiveThreadRouteRef(
     routeTarget,
@@ -4056,6 +4057,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         const recentSlice = buildCompactRecentSlice({
                           pinnedThreads,
                           activeThreads,
+                          workingThreads,
+                          snoozedThreads,
                           settledThreads,
                           expanded: recentExpanded,
                         });

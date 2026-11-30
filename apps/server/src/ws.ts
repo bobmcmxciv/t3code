@@ -2626,7 +2626,17 @@ export const layerWsRpc = (
                   );
                 let refreshed = false;
                 if (input.refresh !== false) {
-                  yield* providerRegistry.refreshInstance(input.instanceId);
+                  yield* providerRegistry.invalidateModelCaches({
+                    instanceId: input.instanceId,
+                    fresh: true,
+                  });
+                  yield* invalidateSettingsSecrets(secretResolver, serverSettings.getSettings);
+                  yield* providerRegistry.reloadSecretsAndRefresh(input.instanceId);
+                  const instance = yield* providerInstances.getInstance(input.instanceId);
+                  if (instance?.refreshModels) {
+                    yield* instance.refreshModels().pipe(Effect.ignoreCause);
+                    yield* providerRegistry.refreshInstance(input.instanceId);
+                  }
                   refreshed = true;
                 }
                 return {

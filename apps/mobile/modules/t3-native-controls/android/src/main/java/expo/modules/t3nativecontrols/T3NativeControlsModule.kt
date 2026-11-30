@@ -79,6 +79,15 @@ class T3NativeControlsModule : Module() {
       }
     }
 
+    AsyncFunction("saveFileToDownloads") { uri: String, mimeType: String, name: String ->
+      val context = appContext.reactContext ?: error("The app is not active.")
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        saveFileToDownloadsDir(context, Uri.parse(uri), mimeType, name)
+      } else {
+        error("Direct download needs Android 10 or later.")
+      }
+    }
+
     OnActivityResult { _, (requestCode) ->
       if (requestCode == 7343) {
         filePreviewPromise?.resolve(null)
@@ -127,7 +136,7 @@ private fun saveImageToPictures(context: Context, source: Uri, mimeType: String,
   val values = ContentValues().apply {
     put(MediaStore.Images.Media.DISPLAY_NAME, name)
     put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/T3 Code")
+    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Hapi Code")
     put(MediaStore.Images.Media.IS_PENDING, 1)
   }
   val target = resolver.insert(
@@ -147,4 +156,41 @@ private fun saveImageToPictures(context: Context, source: Uri, mimeType: String,
       null
     )
   }.onFailure { resolver.delete(target, null, null) }.getOrThrow()
+}
+
+// Android 10+ MediaStore.Downloads saves any document directly to Download/Hapi Code without storage permission.
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun saveFileToDownloadsDir(
+  context: Context,
+  source: Uri,
+  mimeType: String,
+  name: String,
+): String {
+  val resolver = context.contentResolver
+  val safeName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download" }
+  val relativeDir = "${Environment.DIRECTORY_DOWNLOADS}/Hapi Code"
+  val values = ContentValues().apply {
+    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+    put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
+    put(MediaStore.Downloads.RELATIVE_PATH, relativeDir)
+    put(MediaStore.Downloads.IS_PENDING, 1)
+  }
+  val target = resolver.insert(
+    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+    values
+  ) ?: error("Could not create the file in Downloads.")
+  runCatching {
+    val input = resolver.openInputStream(source) ?: error("The downloaded file is no longer available.")
+    input.use { from ->
+      val output = resolver.openOutputStream(target) ?: error("Could not write the file to Downloads.")
+      output.use { from.copyTo(it) }
+    }
+    resolver.update(
+      target,
+      ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+      null,
+      null
+    )
+  }.onFailure { resolver.delete(target, null, null) }.getOrThrow()
+  return "$relativeDir/$safeName"
 }

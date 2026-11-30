@@ -7,6 +7,7 @@ import {
   buildCompactRecentSlice,
   groupAllThreadsIntoCompactGroups,
   RECENT_THREADS_DEFAULT_LIMIT,
+  RECENT_THREADS_MAX_LIMIT,
   selectThreadsInProjectGroup,
 } from "./compactGroupsSidebar.logic";
 
@@ -68,43 +69,53 @@ function makeGroup(
 }
 
 describe("compactGroupsSidebar.logic", () => {
-  it("caps recent threads at 5 when collapsed and reveals all when expanded", () => {
-    const active = Array.from({ length: 7 }, (_, i) =>
-      makeThread(`t${i + 1}`, "p1", `2026-11-28T0${i}:00:00.000Z`),
+  it("sorts all threads by last conversation time descending, collapses to 5, and caps expanded recent at 20", () => {
+    const active = Array.from({ length: 15 }, (_, i) =>
+      makeThread(`a${i + 1}`, "p1", `2026-11-28T${String(i).padStart(2, "0")}:00:00.000Z`),
+    );
+    const settled = Array.from({ length: 12 }, (_, i) =>
+      makeThread(`s${i + 1}`, "p2", `2026-11-28T${String(i + 10).padStart(2, "0")}:30:00.000Z`),
     );
     const collapsed = buildCompactRecentSlice({
       pinnedThreads: [],
       activeThreads: active,
-      settledThreads: [],
+      settledThreads: settled,
       expanded: false,
     });
     expect(RECENT_THREADS_DEFAULT_LIMIT).toBe(5);
-    expect(collapsed.visibleThreads.map((t) => t.id)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
-    expect(collapsed.hiddenCount).toBe(2);
+    expect(RECENT_THREADS_MAX_LIMIT).toBe(20);
+    expect(collapsed.totalCount).toBe(20);
+    expect(collapsed.visibleThreads).toHaveLength(5);
+    // Newest settled threads (21:30, 20:30, ...) appear at the top without being excluded.
+    expect(collapsed.visibleThreads.map((t) => t.id)).toEqual(["s12", "s11", "s10", "s9", "s8"]);
+    expect(collapsed.hiddenCount).toBe(15);
     expect(collapsed.canToggle).toBe(true);
 
     const expanded = buildCompactRecentSlice({
       pinnedThreads: [],
       activeThreads: active,
-      settledThreads: [],
+      settledThreads: settled,
       expanded: true,
     });
-    expect(expanded.visibleThreads).toHaveLength(7);
+    expect(expanded.visibleThreads).toHaveLength(20);
+    expect(expanded.totalCount).toBe(20);
     expect(expanded.hiddenCount).toBe(0);
     expect(expanded.canToggle).toBe(true);
   });
 
-  it("backfills recent list with newest settled threads when active+pinned < 5 and deduplicates", () => {
+  it("merges pinned, active, working, snoozed, and settled threads sorted strictly by last conversation time and deduplicates", () => {
     const t1 = makeThread("t1", "p1", "2026-11-28T05:00:00.000Z");
+    const w1 = makeThread("w1", "p1", "2026-11-28T06:00:00.000Z");
     const s1 = makeThread("s1", "p1", "2026-11-28T03:00:00.000Z");
     const s2 = makeThread("s2", "p2", "2026-11-28T04:00:00.000Z");
     const res = buildCompactRecentSlice({
       pinnedThreads: [t1],
       activeThreads: [t1],
+      workingThreads: [w1],
       settledThreads: [s1, s2],
       expanded: false,
     });
-    expect(res.visibleThreads.map((t) => t.id)).toEqual(["t1", "s2", "s1"]);
+    expect(res.visibleThreads.map((t) => t.id)).toEqual(["w1", "t1", "s2", "s1"]);
     expect(res.canToggle).toBe(false);
     expect(res.hiddenCount).toBe(0);
   });

@@ -886,14 +886,13 @@ describe("environment shell synchronization", () => {
       const stateWhere = (predicate: (state: EnvironmentShellState) => boolean) =>
         SubscriptionRef.changes(shellState).pipe(Stream.filter(predicate), Stream.runHead);
 
-      // Both transports must omit, or omitted children would come back through the socket.
+      // Subagents are still omitted, while older settled threads are kept in snapshots.
       expect(yield* Queue.take(subscribeInputs)).toMatchObject({
         afterSequence: 1,
         omitIdleSubagents: true,
-        omitOlderSettled: true,
       });
       expect(yield* Ref.get(loadOptions)).toEqual([
-        { omitIdleSubagents: true, omitOlderSettled: true },
+        { omitIdleSubagents: true, omitOlderSettled: false },
       ]);
       const loaded = Option.getOrThrow(yield* stateWhere((state) => state.generation > 0));
       expect(loaded.removedAt.size).toBe(0);
@@ -929,7 +928,6 @@ describe("environment shell synchronization", () => {
       expect(yield* Queue.take(subscribeInputs)).toMatchObject({
         afterSequence: 5,
         omitIdleSubagents: true,
-        omitOlderSettled: true,
       });
       expect(yield* Ref.get(loadOptions)).toHaveLength(1);
 
@@ -1172,7 +1170,7 @@ describe("environment shell cold start", () => {
     shellOlderSettled: true,
     environment: { serverVersion: "1.0.0" },
   };
-  const FAMILY_FLAGS = { omitIdleSubagents: true, omitOlderSettled: true };
+  const FAMILY_FLAGS = { omitIdleSubagents: true, omitOlderSettled: false };
 
   const makeColdStart = Effect.fn("test.makeColdStartShell")(function* (
     origin: Persistence.ShellCacheOrigin | undefined,

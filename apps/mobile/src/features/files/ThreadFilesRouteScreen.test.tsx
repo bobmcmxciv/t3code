@@ -52,7 +52,24 @@ vi.mock("../../state/use-thread-selection", () => ({
 vi.mock("../../state/use-selected-thread-worktree", () => ({
   useSelectedThreadWorktree: () => ({ selectedThreadCwd: "/repo" }),
 }));
-vi.mock("../../state/assets", () => ({ useFreshAssetUrl: () => ({ _tag: "Initial" }) }));
+vi.mock("../../state/assets", () => ({
+  useFreshAssetUrl: () => ({ _tag: "Initial" }),
+  useRefreshAssetUrl: () => async () => "https://env.test/api/assets/download",
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label }: { label: string }) => <button type="button">{label}</button>,
+}));
+vi.mock("../../components/ui/Dialog", () => ({ alert: () => {} }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: stub }));
+vi.mock("../../lib/attachmentDownload", () => ({
+  downloadAndShareAttachment: async () => {},
+  nativeViewerErrorMessage: () => "viewer-error",
+  openAttachmentInViewer: async () => {},
+  saveAttachmentToDeviceDownloads: async () => ({ savedPath: "Download/Hapi Code/file.docx", shared: false }),
+}));
 vi.mock("../../state/mediaActions", () => ({ useMediaActions: () => ({ actions: [] }) }));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   Inspector: stub,
@@ -134,4 +151,10 @@ function fileMenuIds(path: readonly string[]) {
 
 it("offers Open PDF for a workspace PDF with # in its name", () => {
   expect(fileMenuIds(["docs", "Invoice #42.pdf"])).toContain("open-pdf");
+});
+
+it("offers Save or share and Open in file viewer for workspace Office documents like .docx", () => {
+  const ids = fileMenuIds(["dongfang-xingang", "会议纪要-20261126.docx"]);
+  expect(ids).toContain("save-or-share");
+  expect(ids).toContain("open-external-viewer");
 });

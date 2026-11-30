@@ -124,7 +124,8 @@ function shellIdentity(
     // Migrations rewrite projections without events, so a migrated server reloads.
     databaseMigration: environment.databaseMigration ?? null,
     omitIdleSubagents,
-    omitOlderSettled: flags.shellOlderSettled === true && omitIdleSubagents,
+    // Always keep settled threads in the shell snapshot so project groups and recent lists never hide history.
+    omitOlderSettled: false,
   };
 }
 

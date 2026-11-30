@@ -395,6 +395,38 @@ export function formatRelativeTime(
   return elapsedMs === null ? null : formatRelativeElapsed(elapsedMs, resolve);
 }
 
+const SIDEBAR_DATE_CUTOFF_DAYS = 7;
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/**
+ * Sidebar thread timestamp:
+ * - Recent (< 7 days): compact relative label (now / Xm / Xh / Xd).
+ * - Older (>= 7 days): last conversation date directly (MM-DD this year, YYYY-MM-DD earlier years).
+ */
+export function formatSidebarThreadTimeLabel(
+  isoDate: string,
+  nowMs: number = Date.now(),
+  resolve: MessageResolver = m,
+): string {
+  const date = parseTimestampDate(isoDate);
+  if (!date) return "";
+  const elapsedMs = Math.max(0, nowMs - date.getTime());
+  if (elapsedMs >= SIDEBAR_DATE_CUTOFF_DAYS * DAY_MS) {
+    const nowDate = new Date(nowMs);
+    const month = pad2(date.getMonth() + 1);
+    const day = pad2(date.getDate());
+    return date.getFullYear() === nowDate.getFullYear()
+      ? `${month}-${day}`
+      : `${date.getFullYear()}-${month}-${day}`;
+  }
+  const parts = formatRelativeTime(isoDate, nowMs, resolve);
+  if (parts === null) return "";
+  return parts.suffix === null ? resolve(msg("now", { $context: "relative time" })) : parts.value;
+}
+
 export function formatRelativeTimeLabel(
   isoDate: string,
   nowMs: number = Date.now(),

@@ -1,3 +1,5 @@
+import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
@@ -8,8 +10,8 @@ import {
   usePreventRemove,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useGT, useMessages } from "gt-react-native";
-import { type ComponentProps, type ReactNode, useId, useMemo, useState } from "react";
+import { msg, useGT, useMessages } from "gt-react-native";
+import { type ComponentProps, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useAtomValue } from "@effect/atom-react";
@@ -31,7 +33,18 @@ import {
 } from "@t3tools/shared/filePreview";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { m } from "../../i18n/messages";
+import {
+  downloadAndShareAttachment,
+  nativeViewerErrorMessage,
+  openAttachmentInViewer,
+  saveAttachmentToDeviceDownloads,
+} from "../../lib/attachmentDownload";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { DelimitedFilePreview } from "./DelimitedFilePreview";
 import { AudioFilePreview } from "./AudioFilePreview";
@@ -48,7 +61,7 @@ import { useMediaActions } from "../../state/mediaActions";
 import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
-import { useFreshAssetUrl } from "../../state/assets";
+import { useFreshAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { projectEnvironment } from "../../state/projects";
@@ -253,6 +266,239 @@ function FileSourceSurface(props: ComponentProps<typeof SourceFileSurface>) {
   );
 }
 
+const DOCUMENT_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".doc": "application/msword",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".xls": "application/vnd.ms-excel",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".gz": "application/gzip",
+  ".tar": "application/x-tar",
+  ".7z": "application/x-7z-compressed",
+  ".rar": "application/vnd.rar",
+  ".md": "text/markdown",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
+  ".json": "application/json",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".xml": "application/xml",
+  ".yaml": "application/yaml",
+  ".yml": "application/yaml",
+  ".apk": "application/vnd.android.package-archive",
+};
+
+function inferWorkspaceFileMimeType(path: string): string {
+  const dot = path.lastIndexOf(".");
+  const ext = dot >= 0 ? path.slice(dot).toLowerCase() : "";
+  if (ext && DOCUMENT_MIME_TYPES[ext]) {
+    return DOCUMENT_MIME_TYPES[ext];
+  }
+  return (
+    (ext ? mediaMimeTypeFromExtension(ext) : null) ??
+    videoMimeType({ name: path, mimeType: "" }) ??
+    "application/octet-stream"
+  );
+}
+
+function useWorkspaceFileDownloadActions(input: {
+  readonly environmentId: EnvironmentId | null;
+  readonly relativePath: string | null;
+  readonly downloadResource: AssetResource | null;
+}) {
+  const { environmentId, relativePath, downloadResource } = input;
+  const refreshDownloadUrl = useRefreshAssetUrl(environmentId, downloadResource);
+  const controllerRef = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState<"download" | "share" | "open" | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active download/open on unmount
+  useEffect(() => () => controllerRef.current?.abort(), []);
+
+  const runAction = (
+    kind: "download" | "share" | "open",
+    task: (url: string, name: string, mimeType: string, signal: AbortSignal) => Promise<void>,
+  ) => {
+    if (relativePath === null || downloadResource === null || controllerRef.current !== null) {
+      return;
+    }
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setBusy(kind);
+    const fileName = basename(relativePath);
+    const mimeType = inferWorkspaceFileMimeType(relativePath);
+    void (async () => {
+      const url = await refreshDownloadUrl();
+      if (controller.signal.aborted) return;
+      if (url === null) {
+        throw new Error(m(msg("The file could not be loaded. Reconnect and try again.")));
+      }
+      await task(url, fileName, mimeType, controller.signal);
+    })()
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          const title =
+            kind === "open"
+              ? m(msg("Could not open document"))
+              : kind === "download"
+                ? m(msg("Could not download file"))
+                : m(msg("Could not share file"));
+          const detail =
+            kind === "open"
+              ? nativeViewerErrorMessage(error)
+              : (errorDisplayMessage(error, m) ?? m(msg("Try again.")));
+          Dialog.alert(title, detail);
+        }
+      })
+      .finally(() => {
+        if (controllerRef.current === controller) {
+          controllerRef.current = null;
+          if (!controller.signal.aborted) setBusy(null);
+        }
+      });
+  };
+
+  return {
+    busy,
+    downloadToDevice: () => {
+      runAction("download", async (url, name, mimeType, signal) => {
+        const result = await saveAttachmentToDeviceDownloads({
+          url,
+          attachment: { name, mimeType },
+          signal,
+        });
+        if (result && result.savedPath !== null) {
+          void import("expo-haptics")
+            .then((Haptics) =>
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+            )
+            .catch(() => {});
+          Dialog.alert(
+            m(msg("Downloaded to device")),
+            m(msg("Saved to {path}", { path: result.savedPath })),
+          );
+        }
+      });
+    },
+    shareFile: () => {
+      runAction("share", async (url, name, mimeType, signal) => {
+        await downloadAndShareAttachment({
+          url,
+          attachment: { name, mimeType },
+          signal,
+        });
+      });
+    },
+    openInExternalViewer: () => {
+      runAction("open", async (url, name, mimeType, signal) => {
+        await openAttachmentInViewer({
+          uri: url,
+          attachment: { name, mimeType },
+          signal,
+        });
+      });
+    },
+  };
+}
+
+function BinaryWorkspaceFileCard(props: {
+  readonly fileName: string;
+  readonly byteLength: number | null;
+  readonly busyAction: "download" | "share" | "open" | null;
+  readonly onDownload: (() => void) | null;
+  readonly onShare: (() => void) | null;
+  readonly onOpenExternal: (() => void) | null;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const theme = useUniwindTheme();
+  const dot = props.fileName.lastIndexOf(".");
+  const extBadge = dot > 0 ? props.fileName.slice(dot + 1).toUpperCase().slice(0, 8) : "FILE";
+  const formattedSize =
+    props.byteLength !== null && props.byteLength > 0
+      ? formatAttachmentSize(props.byteLength, messages)
+      : null;
+
+  return (
+    <View className="flex-1 items-center justify-center bg-sheet px-6">
+      <View className="w-full max-w-[420px] rounded-[22px] border border-border bg-card p-6">
+        <View className="flex-row items-center gap-3.5">
+          <View className="size-12 items-center justify-center rounded-2xl bg-secondary">
+            <SymbolView name="doc.text" size={24} tintColor={theme["--color-foreground-muted"]} />
+          </View>
+          <View className="min-w-0 flex-1">
+            <Text textRole="headline" className="font-t3-bold text-foreground" numberOfLines={2}>
+              {props.fileName}
+            </Text>
+            <Text textRole="caption" className="mt-1 font-sans text-foreground-muted">
+              {formattedSize ? `${extBadge} · ${formattedSize}` : extBadge}
+            </Text>
+          </View>
+        </View>
+        <Text
+          textRole="footnote"
+          className="mt-4 font-sans leading-relaxed text-foreground-muted"
+        >
+          {gt(
+            "This file format cannot be previewed as text. Download it to your device or open it in another app.",
+          )}
+        </Text>
+        <View className="mt-5 gap-2.5">
+          {props.onDownload ? (
+            <Button
+              tone="primary"
+              fullWidth
+              icon={Platform.OS === "android" ? "tray.and.arrow.down" : "square.and.arrow.up"}
+              loading={props.busyAction === "download"}
+              disabled={props.busyAction !== null}
+              label={
+                props.busyAction === "download"
+                  ? gt("Downloading...")
+                  : Platform.OS === "android"
+                    ? gt("Download to device")
+                    : gt("Save or share")
+              }
+              onPress={props.onDownload}
+            />
+          ) : null}
+          {props.onOpenExternal ? (
+            <Button
+              tone="secondary"
+              fullWidth
+              icon="arrow.up.left.and.arrow.down.right"
+              loading={props.busyAction === "open"}
+              disabled={props.busyAction !== null}
+              label={
+                props.busyAction === "open"
+                  ? gt("Opening...")
+                  : gt("Open in file viewer")
+              }
+              onPress={props.onOpenExternal}
+            />
+          ) : null}
+          {Platform.OS === "android" && props.onShare ? (
+            <Button
+              tone="text"
+              fullWidth
+              icon="square.and.arrow.up"
+              loading={props.busyAction === "share"}
+              disabled={props.busyAction !== null}
+              label={
+                props.busyAction === "share"
+                  ? gt("Opening share sheet…")
+                  : gt("Save or share")
+              }
+              onPress={props.onShare}
+            />
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
 function FileContent(props: {
   readonly activeMode: FileViewMode;
   readonly cwd: string;
@@ -265,6 +511,12 @@ function FileContent(props: {
   readonly resolveVideoUri: () => Promise<string | null>;
   readonly fileContents: string | null;
   readonly fileError: string | null;
+  readonly isBinaryFile: boolean;
+  readonly byteLength: number | null;
+  readonly fileActionBusy: "download" | "share" | "open" | null;
+  readonly onDownloadFile: (() => void) | null;
+  readonly onShareFile: (() => void) | null;
+  readonly onOpenExternalFile: (() => void) | null;
   readonly relativePath: string;
   readonly threadId: ThreadId | null;
   readonly initialLine: number | null;
@@ -339,6 +591,19 @@ function FileContent(props: {
 
   if (props.activeMode === "preview" && isBrowserFile) {
     return <WorkspaceFileWebPreview uri={props.previewUri} />;
+  }
+
+  if (props.isBinaryFile && props.fileContents === null) {
+    return (
+      <BinaryWorkspaceFileCard
+        fileName={basename(props.relativePath)}
+        byteLength={props.byteLength}
+        busyAction={props.fileActionBusy}
+        onDownload={props.onDownloadFile}
+        onShare={props.onShareFile}
+        onOpenExternal={props.onOpenExternalFile}
+      />
+    );
   }
 
   if (props.fileError && props.fileContents === null) {
@@ -814,6 +1079,29 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const fileContents = fullText ?? fileData?.contents ?? decodedText?.text ?? null;
   const fileTruncated =
     (fileData?.truncated === true && fullText === null) || decodedText?.truncated === true;
+  const isBinaryFile = needsDecodedText && !decodedTextPending && decodedText === null;
+  const downloadResource = useMemo<AssetResource | null>(() => {
+    if (metadataPending || directoryPath !== null || relativePath === null || targetPath === null) {
+      return null;
+    }
+    if (threadId !== null) {
+      return { _tag: "media-file", threadId, path: targetPath, disposition: "attachment" };
+    }
+    return cwd === null
+      ? null
+      : { _tag: "draft-workspace-file", cwd, path: relativePath, disposition: "attachment" };
+  }, [metadataPending, directoryPath, relativePath, targetPath, threadId, cwd]);
+  const canDownloadWorkspaceFile = downloadResource !== null;
+  const {
+    busy: fileActionBusy,
+    downloadToDevice: handleDownloadToDevice,
+    shareFile: handleShareWorkspaceFile,
+    openInExternalViewer: handleOpenInExternalViewer,
+  } = useWorkspaceFileDownloadActions({
+    environmentId,
+    relativePath,
+    downloadResource,
+  });
   const mediaSource: MediaActionsSource | undefined =
     environmentId !== null &&
     relativePath !== null &&
@@ -988,6 +1276,35 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
                 ),
             } as const,
           ]),
+      Platform.OS === "android" && canDownloadWorkspaceFile
+        ? ({
+            id: "download-to-device",
+            title:
+              fileActionBusy === "download" ? gt("Downloading...") : gt("Download to device"),
+            icon: "tray.and.arrow.down",
+            inline: false,
+            onPress: handleDownloadToDevice,
+          } as const)
+        : null,
+      !mediaSource && canDownloadWorkspaceFile
+        ? ({
+            id: "save-or-share",
+            title:
+              fileActionBusy === "share" ? gt("Opening share sheet…") : gt("Save or share"),
+            icon: "square.and.arrow.up",
+            inline: false,
+            onPress: handleShareWorkspaceFile,
+          } as const)
+        : null,
+      canDownloadWorkspaceFile
+        ? ({
+            id: "open-external-viewer",
+            title: fileActionBusy === "open" ? gt("Opening...") : gt("Open in file viewer"),
+            icon: "arrow.up.left.and.arrow.down.right",
+            inline: false,
+            onPress: handleOpenInExternalViewer,
+          } as const)
+        : null,
       fileContents !== null
         ? ({
             id: "copy-contents",
@@ -1168,6 +1485,12 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           resolveVideoUri={assetPreview.refresh}
           fileContents={fileContents}
           fileError={decodedTextPending ? null : fileQuery.error}
+          isBinaryFile={isBinaryFile}
+          byteLength={metadata.data?.byteLength ?? null}
+          fileActionBusy={fileActionBusy}
+          onDownloadFile={canDownloadWorkspaceFile ? handleDownloadToDevice : null}
+          onShareFile={canDownloadWorkspaceFile ? handleShareWorkspaceFile : null}
+          onOpenExternalFile={canDownloadWorkspaceFile ? handleOpenInExternalViewer : null}
           initialLine={targetLine}
           relativePath={relativePath}
           threadId={threadId}

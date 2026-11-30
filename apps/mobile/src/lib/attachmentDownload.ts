@@ -251,6 +251,39 @@ export async function downloadAndShareAttachment(input: {
   }
 }
 
+export async function saveAttachmentToDeviceDownloads(input: {
+  readonly url: string;
+  readonly attachment: AttachmentFileMetadata;
+  readonly signal: AbortSignal;
+}): Promise<{ readonly savedPath: string | null; readonly shared: boolean } | null> {
+  const { Platform } = await import("react-native");
+  if (Platform.OS !== "android") {
+    await downloadAndShareAttachment(input);
+    return input.signal.aborted ? null : { savedPath: null, shared: true };
+  }
+  const file = await downloadAttachmentForPreview(input);
+  if (file === null) return null;
+  try {
+    if (input.signal.aborted) return null;
+    const { requireNativeModule } = await import("expo");
+    const mimeType =
+      input.attachment.mimeType.split(";", 1)[0]?.trim() || "application/octet-stream";
+    const fileName = downloadFileName(input.attachment.name);
+    try {
+      const savedPath = await requireNativeModule<{
+        saveFileToDownloads(uri: string, mimeType: string, name: string): Promise<string>;
+      }>("T3NativeControls").saveFileToDownloads(file.uri, mimeType, fileName);
+      return { savedPath, shared: false };
+    } catch {
+      if (input.signal.aborted) return null;
+      await file.share(input.signal);
+      return { savedPath: null, shared: true };
+    }
+  } finally {
+    file.dispose();
+  }
+}
+
 export async function shareLocalAttachment(input: {
   readonly uri: string;
   readonly attachment: AttachmentFileMetadata;

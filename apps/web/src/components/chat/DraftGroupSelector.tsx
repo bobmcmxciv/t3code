@@ -11,7 +11,7 @@ import { T, useGT, useLocale } from "gt-react";
 import { CheckIcon, ChevronUpIcon, FolderIcon, FolderPlusIcon, FolderXIcon } from "lucide-react";
 import { useState } from "react";
 
-import { openCommandPalette } from "~/commandPaletteBus";
+import { openLocalFolderPicker } from "../LocalFolderPickerDialog";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useScratchProject } from "~/hooks/useScratchProject";
@@ -162,7 +162,12 @@ export function DraftGroupSelector({
 
   const handleChooseLocalFolder = () => {
     setOpen(false);
-    openCommandPalette({ open: "add-project", draftId });
+    openLocalFolderPicker({
+      environmentId: activeProjectRef?.environmentId ?? null,
+      draftId,
+      bindProjectRef: hasSelectedGroup ? activeProjectRef : null,
+      initialPath: hasSelectedGroup ? (activeProject?.workspaceRoot ?? null) : null,
+    });
   };
 
   const handleClearGroup = () => {

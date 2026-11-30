@@ -120,7 +120,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --glass-opacity: 80%;
   --glass-saturation: 1.14;
   --desktop-window-right-resize-inset: 0px;
-  --workspace-topbar-height: 52px;
+  --workspace-topbar-height: 3.25rem;
   --workspace-controls-top: 0px;
   --workspace-controls-left: calc(env(safe-area-inset-left) + 0.75rem);
   --workspace-controls-right: calc(env(safe-area-inset-right) + 0.75rem);
@@ -141,6 +141,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
   @variant sm {
     --workspace-gutter: 1.25rem;
+  }
+
+  @media (min-width: 1000px) {
     --chat-content-max-width: 70%;
   }
 
@@ -1220,43 +1223,42 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
   @variant dark {
     color-scheme: dark;
-    /* The canvas is true black, matching the sidebar. Raised surfaces keep the tone they had
-       over neutral-950, so cards, popovers, and the composer still lift. Borders and hover
-       states provide separation without milky gray fills. */
-    --background: #000;
-    --surface-raised: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+    /* Soft charcoal dark canvas rgb(28, 28, 30) instead of harsh pure black, with cleanly lifted
+       card/popover/composer surfaces so hierarchy stays crisp. */
+    --background: rgb(28, 28, 30);
+    --surface-raised: rgb(38, 38, 41);
     --foreground: var(--color-neutral-100);
-    --card: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+    --card: rgb(36, 36, 39);
     --card-foreground: var(--color-neutral-100);
-    --popover: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+    --popover: rgb(38, 38, 41);
     --popover-foreground: var(--color-neutral-100);
     --primary: oklch(0.571 0.21 264);
-    --secondary: --alpha(var(--color-white) / 3%);
+    --secondary: --alpha(var(--color-white) / 5%);
     --secondary-foreground: var(--color-neutral-100);
-    --muted: --alpha(var(--color-white) / 3%);
+    --muted: --alpha(var(--color-white) / 5%);
     --muted-foreground: var(--color-neutral-400);
-    --accent: --alpha(var(--color-white) / 4%);
+    --accent: --alpha(var(--color-white) / 7%);
     --accent-foreground: var(--color-neutral-100);
     /* A user turn sits above the composer tone, level with the selected sidebar row. */
-    --message-surface: color-mix(in srgb, var(--color-neutral-950) 92%, var(--color-white));
+    --message-surface: rgb(44, 44, 47);
     --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
     --error-foreground: var(--color-red-400);
     --tool-error-icon: #fca5a5;
     --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
-    --border: --alpha(var(--color-white) / 8%);
-    --input: --alpha(var(--color-white) / 11%);
+    --border: --alpha(var(--color-white) / 10%);
+    --input: --alpha(var(--color-white) / 13%);
     --info-foreground: var(--color-blue-400);
     --guest-foreground: var(--color-fuchsia-300);
     --success-foreground: var(--color-emerald-400);
     --warning-foreground: var(--color-amber-400);
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
     --update-foreground: var(--color-blue-400);
-    --sidebar: var(--card);
+    --sidebar: rgb(28, 28, 30);
     --sidebar-control-surface: var(--muted);
     --sidebar-row-hover: var(--accent);
     --sidebar-row-active: var(--accent);
     --sidebar-row-selected: var(--muted);
-    --sidebar-stage-fade: var(--card);
+    --sidebar-stage-fade: rgb(28, 28, 30);
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
   }
@@ -1287,17 +1289,17 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --sidebar-stage-fade: var(--sidebar);
 
   @variant dark {
-    --background: #000;
+    --background: rgb(28, 28, 30);
     --foreground: #f1f3f7;
-    --card: #000;
+    --card: rgb(28, 28, 30);
     --card-foreground: var(--foreground);
-    --accent: #191a1d;
+    --accent: rgb(44, 44, 47);
     --accent-foreground: #f7f9ff;
-    --muted: #0a0a0a;
+    --muted: rgb(38, 38, 41);
     --muted-foreground: #a3a3a3;
-    --border: rgb(255 255 255 / 8%);
+    --border: rgb(255 255 255 / 10%);
     --input: rgb(255 255 255 / 18%);
-    --sidebar: var(--card);
+    --sidebar: rgb(28, 28, 30);
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: var(--muted-foreground);
     --sidebar-control-surface: var(--muted);
@@ -1305,7 +1307,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --sidebar-row-active: color-mix(in srgb, var(--contrast-foreground) 11%, transparent);
     --sidebar-row-selected: color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
     --sidebar-border: var(--border);
-    --sidebar-stage-fade: var(--card);
+    --sidebar-stage-fade: rgb(28, 28, 30);
     /* Row metadata sits a step below read titles (75% white). */
     --secondary-label: #8f8f8f;
   }
@@ -1760,6 +1762,12 @@ body {
   :where(svg.lucide[stroke-width="2"]) {
     stroke-width: 1.75;
   }
+}
+
+/* Fluid root font-size: scales typography and rem-based spacing smoothly with viewport width
+   (14px floor on compact/mobile viewports, ~16px at 1440px, scaling up to 20px on 2K/4K displays). */
+html {
+  font-size: clamp(14px, calc(12.5px + 0.24vw), 20px);
 }
 
 html,
@@ -2396,12 +2404,24 @@ code {
   --diff-deletion-foreground: light-dark(var(--color-red-700), var(--color-red-400));
 }
 
-/* Chat width setting. Comfortable keeps the default --chat-content-max-width,
-   which sizes the timeline lane, the composer, and ChatCanvas's width probe. */
-@media (min-width: 640px) {
-  :root:not([data-chat-width="wide"]):not([data-chat-width="full"]) [data-chat-canvas] {
+/* Chat width setting. Comfortable uses 70% centered when viewport & right pane >= 1000px,
+   and switches to fixed 50px left/right margin (non-percentage) below 1000px. */
+@media (min-width: 1000px) {
+  :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+    [data-chat-canvas]:not([data-chat-narrow="true"]) {
     --chat-content-max-width: min(100%, calc(var(--chat-canvas-width, 100%) * 0.7));
   }
+}
+
+@media (max-width: 999.98px) {
+  :root:not([data-chat-width="wide"]):not([data-chat-width="full"]) [data-chat-canvas] {
+    --chat-content-max-width: 100%;
+  }
+}
+
+:root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+  [data-chat-canvas][data-chat-narrow="true"] {
+  --chat-content-max-width: 100%;
 }
 
 :root[data-chat-width="wide"] {
@@ -2705,7 +2725,7 @@ code {
     inset-inline-start: var(--chat-lane-inset-start, 0px);
     inset-inline-end: var(--chat-lane-inset-end, 0px);
   }
-  @media (min-width: 640px) {
+  @media (min-width: 1000px) {
     .chat-composer-lane {
       padding-inline-start: calc(
         env(safe-area-inset-left) + 3rem + var(--chat-lane-inset-start, 0px)
@@ -2720,6 +2740,44 @@ code {
         3rem + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px)
       );
     }
+  }
+  @media (max-width: 999.98px) {
+    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+      [data-chat-canvas]
+      .chat-composer-lane {
+      padding-inline-start: calc(
+        env(safe-area-inset-left) + 50px + var(--chat-lane-inset-start, 0px)
+      );
+      padding-inline-end: calc(env(safe-area-inset-right) + 50px + var(--chat-lane-inset-end, 0px));
+    }
+    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+      [data-chat-canvas]
+      .messages-timeline-scroll {
+      padding-inline-start: calc(
+        50px + var(--chat-lane-inset-start, 0px) - var(--chat-timeline-gutter, 0px)
+      );
+      padding-inline-end: calc(
+        50px + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px)
+      );
+    }
+  }
+  :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+    [data-chat-canvas][data-chat-narrow="true"]
+    .chat-composer-lane {
+    padding-inline-start: calc(
+      env(safe-area-inset-left) + 50px + var(--chat-lane-inset-start, 0px)
+    );
+    padding-inline-end: calc(env(safe-area-inset-right) + 50px + var(--chat-lane-inset-end, 0px));
+  }
+  :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+    [data-chat-canvas][data-chat-narrow="true"]
+    .messages-timeline-scroll {
+    padding-inline-start: calc(
+      50px + var(--chat-lane-inset-start, 0px) - var(--chat-timeline-gutter, 0px)
+    );
+    padding-inline-end: calc(
+      50px + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px)
+    );
   }
 }
 

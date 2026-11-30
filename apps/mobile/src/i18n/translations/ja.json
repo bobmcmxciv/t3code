@@ -5789,5 +5789,12 @@
   "ad208e3e32c85029": "すべて非表示",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "チャット内のツール呼び出し",
-  "8d545d54c0a9e950": "エージェントが実行するコマンド、編集、検索を非表示にします。「成功したものを非表示」では失敗は表示されます。Zen では最終的な回答だけを表示します。承認、質問、エラーは常に表示されます。"
+  "8d545d54c0a9e950": "エージェントが実行するコマンド、編集、検索を非表示にします。「成功したものを非表示」では失敗は表示されます。Zen では最終的な回答だけを表示します。承認、質問、エラーは常に表示されます。",
+  "0d50b5bfe7151ece": "Could not download file",
+  "62128b9cce0e7e30": "Downloaded to device",
+  "82af0f7ae1b14ea2": "Saved to {path}",
+  "f99b76383b5395af": "This file format cannot be previewed as text. Download it to your device or open it in another app.",
+  "540122feb17278ab": "Downloading...",
+  "20c2a6de248b0ce8": "Download to device",
+  "9990c0a79c7014f2": "Opening..."
 }

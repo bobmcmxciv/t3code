@@ -5,6 +5,7 @@ import { getThreadSortTimestamp } from "@t3tools/client-runtime/state/thread-sor
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 
 export const RECENT_THREADS_DEFAULT_LIMIT = 5;
+export const RECENT_THREADS_MAX_LIMIT = 20;
 
 export interface CompactRecentSlice<T extends EnvironmentThreadShell> {
   readonly visibleThreads: readonly T[];
@@ -15,43 +16,49 @@ export interface CompactRecentSlice<T extends EnvironmentThreadShell> {
 
 /**
  * Slices recent threads for the compact "最近" section:
- * keeps up to `limit` items (default 5) when collapsed, preserving pinned-first then recency,
- * and deduplicating by scoped thread key.
+ * includes ALL unarchived threads regardless of settled/unsettled status,
+ * sorted strictly by last conversation time descending,
+ * capped at `maxLimit` (default 20) even when expanded, showing `limit` (default 5) when collapsed.
  */
 export function buildCompactRecentSlice<T extends EnvironmentThreadShell>(input: {
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
+  readonly workingThreads?: readonly T[];
+  readonly snoozedThreads?: readonly T[];
   readonly settledThreads: readonly T[];
   readonly expanded: boolean;
   readonly limit?: number;
+  readonly maxLimit?: number;
 }): CompactRecentSlice<T> {
   const limit = input.limit ?? RECENT_THREADS_DEFAULT_LIMIT;
+  const maxLimit = Math.max(limit, input.maxLimit ?? RECENT_THREADS_MAX_LIMIT);
   const seen = new Set<string>();
-  const ordered: T[] = [];
+  const combined: T[] = [];
 
-  const pushUnique = (list: readonly T[]) => {
+  const pushUnique = (list: readonly T[] | undefined) => {
+    if (!list) return;
     for (const thread of list) {
       const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
       if (seen.has(key)) continue;
       seen.add(key);
-      ordered.push(thread);
+      combined.push(thread);
     }
   };
 
   pushUnique(input.pinnedThreads);
   pushUnique(input.activeThreads);
-  // If active + pinned have fewer than `limit` items, backfill with the most recent settled threads
-  // so users who settled threads still see their latest 5 conversations under "最近".
-  if (ordered.length < limit && input.settledThreads.length > 0) {
-    const sortedSettled = [...input.settledThreads].sort(
-      (a, b) => getThreadSortTimestamp(b, "updated_at") - getThreadSortTimestamp(a, "updated_at"),
-    );
-    pushUnique(sortedSettled);
-  }
+  pushUnique(input.workingThreads);
+  pushUnique(input.snoozedThreads);
+  pushUnique(input.settledThreads);
 
-  const totalCount = ordered.length;
+  combined.sort(
+    (a, b) => getThreadSortTimestamp(b, "updated_at") - getThreadSortTimestamp(a, "updated_at"),
+  );
+
+  const capped = combined.slice(0, maxLimit);
+  const totalCount = capped.length;
   const canToggle = totalCount > limit;
-  const visibleThreads = input.expanded || !canToggle ? ordered : ordered.slice(0, limit);
+  const visibleThreads = input.expanded || !canToggle ? capped : capped.slice(0, limit);
   const hiddenCount = Math.max(0, totalCount - visibleThreads.length);
 
   return {

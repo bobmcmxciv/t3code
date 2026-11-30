@@ -4,6 +4,7 @@ import {
   ChartNoAxesColumnIcon,
   LayoutGridIcon,
   MoonIcon,
+  RotateCwIcon,
   SearchIcon,
   SettingsIcon,
   SunIcon,
@@ -11,7 +12,7 @@ import {
 import { resolveCompanionPortalUrl } from "@t3tools/shared/companionSubscriptions";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -23,9 +24,16 @@ import {
   useCanNavigateHistory,
   type HistoryDirection,
 } from "../../navigationHistory";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
-import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import {
+  useEnvironments,
+  useIssuesSupported,
+  usePullRequestsSupported,
+} from "../../state/environments";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -322,17 +330,25 @@ function SidebarUtilityItem({
   label,
   onClick,
   testId,
+  disabled,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
   testId?: string;
+  disabled?: boolean;
 }) {
   return (
     <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
         render={
-          <SidebarMenuButton aria-label={label} data-testid={testId} onClick={onClick} size="icon">
+          <SidebarMenuButton
+            aria-label={label}
+            data-testid={testId}
+            disabled={disabled}
+            onClick={onClick}
+            size="icon"
+          >
             {icon}
           </SidebarMenuButton>
         }
@@ -348,6 +364,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const gt = useGT();
   const { resolvedTheme, setAppearanceMode } = useTheme();
   const { isMobile, setOpenMobile } = useSidebarMobile();
+  const { environments } = useEnvironments();
+  const restartProviderCommand = useAtomCommand(serverEnvironment.restartProvider, {
+    reportFailure: false,
+  });
+  const refreshProvidersCommand = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const restartingRef = useRef(false);
+  const [restartingProviders, setRestartingProviders] = useState(false);
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
@@ -357,6 +382,96 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     if (isMobile) {
       setOpenMobile(false);
     }
+  };
+  const handleRestartProvidersClick = () => {
+    if (restartingRef.current) return;
+    const connected = environments.filter((env) => env.connection.phase === "connected");
+    if (connected.length === 0) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title: gt("No connected environments"),
+          description: gt("Connect to a machine before restarting model runtimes."),
+        }),
+      );
+      return;
+    }
+    restartingRef.current = true;
+    setRestartingProviders(true);
+    void (async () => {
+      let restartedRuntimeCount = 0;
+      let scheduledRuntimeCount = 0;
+      let refreshedEnvCount = 0;
+      let failedEnvCount = 0;
+      await Promise.all(
+        connected.map(async (env) => {
+          const providers = (
+            appAtomRegistry.get(serverEnvironment.providersValueAtom(env.environmentId)) ?? []
+          ).filter((provider) => provider.enabled && provider.installed);
+          await Promise.all(
+            providers.map(async (provider) => {
+              const res = await restartProviderCommand({
+                environmentId: env.environmentId,
+                input: {
+                  instanceId: provider.instanceId,
+                  mode: "when_idle",
+                  refresh: true,
+                },
+              });
+              if (res._tag === "Success") {
+                if (res.value.status === "restarted") restartedRuntimeCount += 1;
+                else if (res.value.status === "scheduled_after_idle") scheduledRuntimeCount += 1;
+              }
+            }),
+          );
+          const refreshRes = await refreshProvidersCommand({
+            environmentId: env.environmentId,
+            input: { refreshModels: true, reloadSecrets: true, fresh: true },
+          });
+          if (refreshRes._tag === "Success") {
+            refreshedEnvCount += 1;
+          } else {
+            failedEnvCount += 1;
+          }
+        }),
+      );
+      restartingRef.current = false;
+      setRestartingProviders(false);
+      if (refreshedEnvCount > 0) {
+        const detail =
+          scheduledRuntimeCount > 0
+            ? gt(
+                "Refreshed {envs} environment(s); {restarted} runtime(s) restarted and {scheduled} scheduled after active turns.",
+                {
+                  envs: refreshedEnvCount,
+                  restarted: restartedRuntimeCount,
+                  scheduled: scheduledRuntimeCount,
+                },
+              )
+            : gt(
+                "Refreshed {envs} environment(s) and recycled {restarted} active provider runtime(s).",
+                {
+                  envs: refreshedEnvCount,
+                  restarted: restartedRuntimeCount,
+                },
+              );
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt("Model services reloaded"),
+            description: detail,
+          }),
+        );
+      } else if (failedEnvCount > 0) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not reload model services"),
+            description: gt("Check environment connections and try again."),
+          }),
+        );
+      }
+    })();
   };
   const handlePullRequestsClick = () => {
     closeMobileSidebar();
@@ -449,6 +564,22 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             }
             onClick={() => setAppearanceMode(resolvedTheme === "dark" ? "light" : "dark")}
             testId="sidebar-theme-toggle"
+          />
+          <SidebarUtilityItem
+            icon={
+              <RotateCwIcon
+                className={cn(restartingProviders && "animate-spin")}
+                aria-hidden="true"
+              />
+            }
+            label={
+              restartingProviders
+                ? gt("Reloading model services…")
+                : gt("Restart model services & reload config")
+            }
+            disabled={restartingProviders}
+            onClick={handleRestartProvidersClick}
+            testId="sidebar-restart-providers"
           />
         </>
       )}

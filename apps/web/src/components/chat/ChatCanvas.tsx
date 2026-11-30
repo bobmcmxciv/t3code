@@ -178,12 +178,14 @@ export function ChatCanvas({
           "--html-preview-lane-width": `${layout.htmlPreview.width}px`,
         }
       : null;
+  const isNarrowCanvas = measurements.width > 0 && measurements.width < 1000;
   return (
     <ChatCanvasContext value={context}>
       <div
         {...props}
         ref={elementRef}
         data-chat-canvas
+        data-chat-narrow={isNarrowCanvas ? "true" : undefined}
         data-preview-overlaps-chat={layout.overlapsChat || undefined}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col"
         style={
@@ -199,7 +201,11 @@ export function ChatCanvas({
         <div
           ref={widthProbeRef}
           aria-hidden
-          className="pointer-events-none invisible absolute h-0 w-(--chat-content-max-width) min-w-[40rem] box-content ps-3 sm:ps-12"
+          className={
+            isNarrowCanvas
+              ? "pointer-events-none invisible absolute h-0 w-(--chat-content-max-width) box-content ps-12.5"
+              : "pointer-events-none invisible absolute h-0 w-(--chat-content-max-width) min-w-[40rem] box-content ps-3 sm:ps-12"
+          }
         />
         <div
           ref={htmlPreviewWidthProbeRef}
