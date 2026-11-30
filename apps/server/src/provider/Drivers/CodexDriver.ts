@@ -275,14 +275,11 @@ export const CodexDriver: ProviderDriver<
     // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
     // manifest, so a slow or hung fetch never delays the provider check.
     const checkProvider = modelCatalog.refreshInBackground.pipe(
-      Effect.andThen(
-        Effect.zipWith(
-          checkCodexProviderStatus(effectiveConfig, undefined, processEnv),
-          currentCatalog,
-          (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
-          { concurrent: true },
-        ),
+      Effect.andThen(currentCatalog),
+      Effect.flatMap((catalog) =>
+        checkCodexProviderStatus(effectiveConfig, undefined, processEnv, undefined, catalog),
       ),
+      Effect.map(stampIdentity),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, pathService),
@@ -416,21 +413,29 @@ export const CodexDriver: ProviderDriver<
           ),
         );
 
-    // `codex login` and `codex logout` rewrite auth.json outside T3.
+    // `codex login`/`logout` rewrite auth.json and tools like ccswitch rewrite config.toml outside T3.
     if (effectiveConfig.enabled) {
-      yield* fileSystem.watch(accountKey).pipe(
-        Stream.filter((event) => pathService.basename(event.path) === "auth.json"),
-        Stream.debounce(Duration.millis(250)),
-        Stream.runForEach(() =>
-          codexHelper.invalidateAll.pipe(
-            Effect.andThen(snapshot.refresh),
-            Effect.ignoreCause({ log: true }),
+      const watchDirs = [
+        ...new Set([accountKey, homeLayout.sharedHomePath].filter((dir) => dir.length > 0)),
+      ];
+      for (const watchDir of watchDirs) {
+        yield* fileSystem.watch(watchDir).pipe(
+          Stream.filter((event) => {
+            const base = pathService.basename(event.path).toLowerCase();
+            return base === "auth.json" || base === "config.toml";
+          }),
+          Stream.debounce(Duration.millis(250)),
+          Stream.runForEach(() =>
+            codexHelper.invalidateAll.pipe(
+              Effect.andThen(snapshot.refresh),
+              Effect.ignoreCause({ log: true }),
+            ),
           ),
-        ),
-        Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
-        Effect.ignoreCause({ log: true }),
-        Effect.forkScoped,
-      );
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
+          Effect.ignoreCause({ log: true }),
+          Effect.forkScoped,
+        );
+      }
     }
     return {
       instanceId,
@@ -440,6 +445,9 @@ export const CodexDriver: ProviderDriver<
       accentColor,
       enabled,
       snapshot,
+      invalidateCaches: codexHelper.invalidateAll,
+      refreshModels: () =>
+        codexHelper.invalidateAll.pipe(Effect.andThen(snapshot.refresh), Effect.asVoid),
       snapshotForCwd,
       consumeResetCredit,
       orchestrationAdapter,

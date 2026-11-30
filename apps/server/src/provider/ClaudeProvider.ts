@@ -56,6 +56,7 @@ import {
 import {
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
+  readClaudeModelSettings,
   readClaudeSettingsEnv,
 } from "./Drivers/ClaudeSkills.ts";
 import type { ProviderWorkspaceSnapshot } from "@t3tools/provider-core/server/driver";
@@ -74,6 +75,7 @@ import {
   type ClaudeModelCatalog,
   claudeReportedModels,
   formatClaudeVersionUpgradeMessage,
+  mergeClaudeConfiguredModels,
   resolveClaudeModelsForVersion,
   resolveClaudeUpdateRequiredModels,
   withUltracodeToggle,
@@ -789,12 +791,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     probeResult && Result.isSuccess(probeResult) ? probeResult.success : undefined;
   const probeFailure =
     probeResult && Result.isFailure(probeResult) ? probeResult.failure : undefined;
-  const { models: reportedModels, hasNonCatalogModels } = claudeReportedModels(
-    modelCatalog,
-    claudeSettings.customModels,
-    capabilities?.models,
+  const configuredModelSettings = yield* readClaudeModelSettings(
+    claudeSettings,
+    cwd,
+    resolvedEnvironment,
   );
-  const models = capClaudeCatalogEffort(
+  const { models: reportedModels, hasNonCatalogModels: hasReportedNonCatalogModels } =
+    claudeReportedModels(modelCatalog, claudeSettings.customModels, capabilities?.models);
+  const baseModels = capClaudeCatalogEffort(
     modelCatalog,
     claudeProviderModels(
       [...resolveClaudeModelsForVersion(modelCatalog, parsedVersion), ...reportedModels],
@@ -802,6 +806,9 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     ),
     capabilities?.effortCapSources ?? [],
   );
+  const { models, hasNonCatalogModels: hasConfiguredNonCatalogModels } =
+    mergeClaudeConfiguredModels(modelCatalog, baseModels, configuredModelSettings);
+  const hasNonCatalogModels = hasReportedNonCatalogModels || hasConfiguredNonCatalogModels;
   // Skills are scanned per project when a composer asks (probeClaudeWorkspaceSnapshot), not at startup.
   const skills: ServerProvider["skills"] = [];
   const slashCommands = [COMPACT_SLASH_COMMAND, ...(capabilities?.slashCommands ?? [])];

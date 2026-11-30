@@ -951,6 +951,12 @@ it.layer(layerTest)("CodexDriver", (it) => {
       yield* TestClock.adjust("250 millis");
 
       yield* Queue.take(probes);
+
+      // Tools like ccswitch rewrite config.toml to switch models without touching auth.json.
+      yield* Queue.offer(homeEvents, { _tag: "Update", path: "config.toml" });
+      yield* TestClock.adjust("250 millis");
+
+      yield* Queue.take(probes);
     }),
   );
 });

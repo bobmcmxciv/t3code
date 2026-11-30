@@ -196,10 +196,49 @@ export function claudeReportedModels(
   const models: Array<ServerProviderModel> = [];
   for (const info of reported) {
     const slug = info.value.trim();
-    // `default` is Claude Code's pointer at its own default model, not a model.
-    if (!slug || slug === "default") continue;
+    if (!slug) continue;
     const valueId = stripClaudeContextWindowSuffix(slug).toLowerCase();
-    const resolvedId = stripClaudeContextWindowSuffix(info.resolvedModel ?? "").toLowerCase();
+    const resolvedRaw = info.resolvedModel?.trim() ?? "";
+    const resolvedSlug = stripClaudeContextWindowSuffix(resolvedRaw);
+    const resolvedId = resolvedSlug.toLowerCase();
+    // `default` and family aliases (`opus`/`sonnet`/`haiku`) point at Claude Code's active target.
+    // When ccswitch or a custom endpoint maps them to a non-catalog model id (e.g. `glm-5`),
+    // surface the resolved target directly unless the user already configured it as a custom model.
+    if (slug === "default" || CLAUDE_CODE_FAMILY_ALIASES.has(valueId)) {
+      if (
+        resolvedId.length > 0 &&
+        !customIds.has(valueId) &&
+        !customIds.has(resolvedId) &&
+        !catalogIds.has(resolvedId) &&
+        !catalogIds.has(stripClaudeBackendDecoration(resolvedId)) &&
+        !known.has(resolvedId)
+      ) {
+        known.add(resolvedId);
+        hasNonCatalogModels = true;
+        const efforts = info.supportsEffort ? (info.supportedEffortLevels ?? []) : [];
+        models.push({
+          slug: resolvedSlug,
+          name: resolvedSlug,
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: efforts.length
+              ? [
+                  {
+                    id: "effort",
+                    label: "Reasoning",
+                    type: "select",
+                    options: [
+                      { id: "default", label: "Default", isDefault: true },
+                      ...efforts.map((id) => ({ id, label: CLAUDE_EFFORT_LABELS[id] ?? id })),
+                    ],
+                  },
+                ]
+              : [],
+          },
+        });
+      }
+      continue;
+    }
     const ids = [valueId, resolvedId].filter((id) => id.length > 0);
     const gatewayValue = !catalogIds.has(valueId);
     // Claude Code can report family routes from environment settings even on a gateway cache miss.
@@ -238,6 +277,103 @@ export function claudeReportedModels(
     });
   }
   return { models, hasNonCatalogModels };
+}
+
+/**
+ * Merges locally configured Claude Code models (e.g. from `~/.claude/settings.json` managed by
+ * `ccswitch`) into the provider's model list and promotes the active configured model to default.
+ */
+export function mergeClaudeConfiguredModels(
+  catalog: ClaudeModelCatalog,
+  models: ReadonlyArray<ServerProviderModel>,
+  configured: {
+    readonly activeModel?: string | undefined;
+    readonly configuredModels: ReadonlyArray<string>;
+  },
+): { readonly models: ReadonlyArray<ServerProviderModel>; readonly hasNonCatalogModels: boolean } {
+  const configuredSlugs = configured.configuredModels
+    .map((slug) => slug.trim())
+    .filter((slug) => slug.length > 0 && slug.toLowerCase() !== "default");
+  const activeCandidate = configured.activeModel?.trim();
+  if (configuredSlugs.length === 0 && !activeCandidate) {
+    return { models, hasNonCatalogModels: false };
+  }
+
+  const findExistingSlug = (
+    list: ReadonlyArray<ServerProviderModel>,
+    candidate: string,
+  ): string | undefined => {
+    const stripped = stripClaudeContextWindowSuffix(candidate);
+    const normalized = stripped.toLowerCase();
+    const direct = list.find(
+      (model) =>
+        stripClaudeContextWindowSuffix(model.slug).toLowerCase() === normalized ||
+        model.aliases?.some(
+          (alias) => stripClaudeContextWindowSuffix(alias).toLowerCase() === normalized,
+        ),
+    );
+    if (direct) return direct.slug;
+    const catalogMatch = resolveClaudeCatalogModel(catalog, stripped);
+    if (catalogMatch) {
+      const matchedInList = list.find((model) => model.slug === catalogMatch.model.slug)?.slug;
+      if (matchedInList) return matchedInList;
+    }
+    if (CLAUDE_CODE_FAMILY_ALIASES.has(normalized)) {
+      return list.find((model) => model.slug.toLowerCase().includes(`-${normalized}-`))?.slug;
+    }
+    return undefined;
+  };
+
+  const added: Array<ServerProviderModel> = [];
+  const addedKeys = new Set<string>();
+  let hasNonCatalogModels = false;
+  for (const rawSlug of configuredSlugs) {
+    const stripped = stripClaudeContextWindowSuffix(rawSlug);
+    const normalized = stripped.toLowerCase();
+    if (CLAUDE_CODE_FAMILY_ALIASES.has(normalized)) continue;
+    if (findExistingSlug(models, rawSlug) !== undefined) continue;
+    if (addedKeys.has(normalized)) continue;
+    addedKeys.add(normalized);
+    hasNonCatalogModels = true;
+    added.push({
+      slug: rawSlug,
+      name: rawSlug,
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Reasoning",
+            type: "select",
+            options: [
+              { id: "default", label: "Default", isDefault: true },
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
+              { id: "high", label: "High" },
+              { id: "max", label: "Max" },
+            ],
+          },
+        ],
+      },
+    });
+  }
+
+  const combined = added.length > 0 ? [...added, ...models] : models;
+  const activeSlug = activeCandidate ? findExistingSlug(combined, activeCandidate) : undefined;
+  if (!activeSlug) {
+    return { models: combined, hasNonCatalogModels };
+  }
+  return {
+    models: combined.map((model) => {
+      if (model.slug === activeSlug) {
+        return model.isDefault ? model : { ...model, isDefault: true };
+      }
+      if (!model.isDefault) return model;
+      const { isDefault: _isDefault, ...rest } = model;
+      return rest;
+    }),
+    hasNonCatalogModels,
+  };
 }
 
 export function resolveClaudeCatalogModel(

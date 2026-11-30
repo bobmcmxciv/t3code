@@ -744,6 +744,12 @@ const resolveClaudeConfigDirPath = Effect.fn("resolveClaudeConfigDirPath")(funct
 
 const SettingsEnv = Schema.Struct({
   ANTHROPIC_BASE_URL: Schema.optional(Schema.String),
+  ANTHROPIC_MODEL: Schema.optional(Schema.Unknown),
+  ANTHROPIC_DEFAULT_OPUS_MODEL: Schema.optional(Schema.Unknown),
+  ANTHROPIC_DEFAULT_SONNET_MODEL: Schema.optional(Schema.Unknown),
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: Schema.optional(Schema.Unknown),
+  ANTHROPIC_SMALL_FAST_MODEL: Schema.optional(Schema.Unknown),
+  CLAUDE_CODE_SUBAGENT_MODEL: Schema.optional(Schema.Unknown),
   CLAUDE_CODE_ENTRYPOINT: Schema.optional(Schema.String),
   CLAUDE_CODE_PLUGIN_DIRS: Schema.optional(Schema.String),
   // Unquoted JSON values must not fail the decode and drop ANTHROPIC_BASE_URL with them.
@@ -753,6 +759,158 @@ const SettingsEnv = Schema.Struct({
 const decodeSettingsEnv = Schema.decodeUnknownEffect(
   fromLenientJson(Schema.Struct({ env: Schema.optional(SettingsEnv) })),
 );
+
+const ClaudeModelSettingsFile = Schema.Struct({
+  model: Schema.optional(Schema.Unknown),
+  availableModels: Schema.optional(Schema.Unknown),
+  modelOverrides: Schema.optional(Schema.Unknown),
+  env: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+});
+const decodeClaudeModelSettingsFile = Schema.decodeUnknownEffect(
+  fromLenientJson(ClaudeModelSettingsFile),
+);
+
+function nonEmptyTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export interface ClaudeConfiguredModelSettings {
+  /** Active configured default model from settings.json (`model`) or `ANTHROPIC_*MODEL*`. */
+  readonly activeModel?: string | undefined;
+  /** Distinct configured model slugs in priority order (active first, then mapped slots/overrides). */
+  readonly configuredModels: ReadonlyArray<string>;
+  /** Effective ANTHROPIC_BASE_URL from settings.json or process environment. */
+  readonly baseUrl?: string | undefined;
+}
+
+/** Reads Claude model settings from settings.json files and env; settings.json overrides parent env. */
+export const readClaudeModelSettings = Effect.fn("readClaudeModelSettings")(function* (
+  config: Pick<ClaudeSettings, "homePath">,
+  cwd: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): Effect.fn.Return<ClaudeConfiguredModelSettings, never, FileSystem.FileSystem | Path.Path> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const configDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
+  const mergedEnv: Record<string, string | undefined> = {
+    ANTHROPIC_BASE_URL: nonEmptyTrimmedString(environment.ANTHROPIC_BASE_URL),
+    ANTHROPIC_MODEL: nonEmptyTrimmedString(environment.ANTHROPIC_MODEL),
+    ANTHROPIC_DEFAULT_OPUS_MODEL: nonEmptyTrimmedString(environment.ANTHROPIC_DEFAULT_OPUS_MODEL),
+    ANTHROPIC_DEFAULT_SONNET_MODEL: nonEmptyTrimmedString(
+      environment.ANTHROPIC_DEFAULT_SONNET_MODEL,
+    ),
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: nonEmptyTrimmedString(environment.ANTHROPIC_DEFAULT_HAIKU_MODEL),
+    ANTHROPIC_SMALL_FAST_MODEL: nonEmptyTrimmedString(environment.ANTHROPIC_SMALL_FAST_MODEL),
+    CLAUDE_CODE_SUBAGENT_MODEL: nonEmptyTrimmedString(environment.CLAUDE_CODE_SUBAGENT_MODEL),
+  };
+  let topLevelModel: string | undefined;
+  let availableModels: Array<string> = [];
+  const modelOverrides: Record<string, string> = {};
+
+  for (const settingsPath of claudeSettingsPaths(
+    path,
+    configDirPath,
+    cwd,
+    platform,
+    environment,
+  )) {
+    const contents = yield* fileSystem
+      .readFileString(settingsPath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (contents === undefined) continue;
+    const parsed = yield* decodeClaudeModelSettingsFile(contents).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (!parsed) continue;
+    const fileModel = nonEmptyTrimmedString(parsed.model);
+    if (fileModel !== undefined) {
+      topLevelModel = fileModel;
+    }
+    if (Array.isArray(parsed.availableModels)) {
+      availableModels = parsed.availableModels
+        .map(nonEmptyTrimmedString)
+        .filter((item): item is string => item !== undefined);
+    }
+    if (
+      parsed.modelOverrides !== null &&
+      typeof parsed.modelOverrides === "object" &&
+      !Array.isArray(parsed.modelOverrides)
+    ) {
+      for (const [key, value] of Object.entries(parsed.modelOverrides)) {
+        const normalizedKey = nonEmptyTrimmedString(key);
+        const normalizedValue = nonEmptyTrimmedString(value);
+        if (normalizedKey && normalizedValue) {
+          modelOverrides[normalizedKey] = normalizedValue;
+        }
+      }
+    }
+    if (parsed.env) {
+      for (const key of Object.keys(mergedEnv)) {
+        if (Object.hasOwn(parsed.env, key)) {
+          mergedEnv[key] = nonEmptyTrimmedString(parsed.env[key]);
+        }
+      }
+    }
+  }
+
+  const opusModel = mergedEnv.ANTHROPIC_DEFAULT_OPUS_MODEL;
+  const sonnetModel = mergedEnv.ANTHROPIC_DEFAULT_SONNET_MODEL;
+  const haikuModel = mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL;
+  const smallFastModel = mergedEnv.ANTHROPIC_SMALL_FAST_MODEL;
+  const subagentModel = mergedEnv.CLAUDE_CODE_SUBAGENT_MODEL;
+  const envModel = mergedEnv.ANTHROPIC_MODEL;
+
+  const resolveConfiguredTarget = (raw: string | undefined): string | undefined => {
+    if (!raw || raw.toLowerCase() === "default") return undefined;
+    const lower = raw.toLowerCase();
+    if (lower === "opus" && opusModel) return opusModel;
+    if (lower === "sonnet" && sonnetModel) return sonnetModel;
+    if (lower === "haiku" && haikuModel) return haikuModel;
+    return modelOverrides[raw] ?? raw;
+  };
+
+  const resolvedTopModel = resolveConfiguredTarget(topLevelModel);
+  const activeModel =
+    resolvedTopModel ??
+    resolveConfiguredTarget(envModel) ??
+    sonnetModel ??
+    opusModel ??
+    haikuModel;
+
+  const seen = new Set<string>();
+  const configuredModels: Array<string> = [];
+  const pushModel = (candidate: string | undefined) => {
+    const trimmed = nonEmptyTrimmedString(candidate);
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (lower === "default" || seen.has(lower)) return;
+    seen.add(lower);
+    configuredModels.push(trimmed);
+  };
+
+  pushModel(activeModel);
+  pushModel(envModel);
+  pushModel(opusModel);
+  pushModel(sonnetModel);
+  pushModel(haikuModel);
+  pushModel(smallFastModel);
+  pushModel(subagentModel);
+  for (const model of availableModels) {
+    pushModel(resolveConfiguredTarget(model));
+  }
+  for (const overrideTarget of Object.values(modelOverrides)) {
+    pushModel(overrideTarget);
+  }
+
+  return {
+    ...(activeModel ? { activeModel } : {}),
+    configuredModels,
+    ...(mergedEnv.ANTHROPIC_BASE_URL ? { baseUrl: mergedEnv.ANTHROPIC_BASE_URL } : {}),
+  };
+});
 
 /** The `env` values T3 Code reads from Claude's user and managed settings; later files win. */
 export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function* (

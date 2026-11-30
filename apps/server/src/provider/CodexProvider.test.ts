@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
+  applyConfiguredCodexModel,
   applyPreferredCodexDefaultModel,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
@@ -306,6 +307,30 @@ it("ignores custom models that shadow a preferred slug", () => {
   ]);
 
   assert.deepStrictEqual(models.find((model) => model.isDefault)?.slug, "gpt-5.4");
+});
+
+it("promotes or prepends a local config.toml configured model as default", () => {
+  const catalogModels = [
+    { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, isDefault: true, capabilities: null },
+    { slug: "gpt-5.3-codex", name: "GPT-5.3-Codex", isCustom: false, capabilities: null },
+  ];
+
+  // Existing catalog model promoted to default.
+  const promoted = applyConfiguredCodexModel(catalogModels, "gpt-5.3-codex");
+  assert.deepStrictEqual(
+    promoted.map((model) => ({ slug: model.slug, isDefault: model.isDefault })),
+    [
+      { slug: "gpt-5.4", isDefault: undefined },
+      { slug: "gpt-5.3-codex", isDefault: true },
+    ],
+  );
+
+  // Non-catalog ccswitch model prepended and marked default with isCustom=false.
+  const customSwitched = applyConfiguredCodexModel(catalogModels, "deepseek-reasoner");
+  assert.strictEqual(customSwitched[0]?.slug, "deepseek-reasoner");
+  assert.strictEqual(customSwitched[0]?.isDefault, true);
+  assert.strictEqual(customSwitched[0]?.isCustom, false);
+  assert.strictEqual(customSwitched[1]?.isDefault, undefined);
 });
 
 it("reports native quota only for an OpenAI login on a native route", () => {

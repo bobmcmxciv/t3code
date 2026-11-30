@@ -1764,10 +1764,15 @@ body {
   }
 }
 
-/* Fluid root font-size: scales typography and rem-based spacing smoothly with viewport width
-   (14px floor on compact/mobile viewports, ~16px at 1440px, scaling up to 20px on 2K/4K displays). */
+/* Fluid root font-size calibrated per OS platform:
+   - macOS & other platforms (~110% baseline): 15.5px floor, ~17.6px at 1440px, up to 22px on 2K/4K.
+   - Windows (~125% baseline): 17.5px floor, ~19.9px at 1440px, up to 25px on 2K/4K. */
 html {
-  font-size: clamp(14px, calc(12.5px + 0.24vw), 20px);
+  font-size: clamp(15.5px, calc(13.8px + 0.265vw), 22px);
+}
+
+html[data-os="windows"] {
+  font-size: clamp(17.5px, calc(15.6px + 0.3vw), 25px);
 }
 
 html,

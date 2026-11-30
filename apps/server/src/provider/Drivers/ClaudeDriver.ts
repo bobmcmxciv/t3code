@@ -510,6 +510,30 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       ),
     );
 
+    const invalidateCaches = Ref.set(lastGoodCapabilities, undefined).pipe(
+      Effect.andThen(Cache.invalidateAll(capabilitiesProbeCache)),
+    );
+
+    // Tools like ccswitch rewrite ~/.claude/settings.json outside T3.
+    if (effectiveConfig.enabled) {
+      yield* fileSystem.watch(configDir).pipe(
+        Stream.filter((event) => {
+          const base = path.basename(event.path).toLowerCase();
+          return base === "settings.json" || base === "settings.local.json";
+        }),
+        Stream.debounce(Duration.millis(300)),
+        Stream.runForEach(() =>
+          invalidateCaches.pipe(
+            Effect.andThen(snapshot.refresh),
+            Effect.ignoreCause({ log: true }),
+          ),
+        ),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkScoped,
+      );
+    }
+
     return {
       instanceId,
       driverKind: DRIVER_KIND,
@@ -521,7 +545,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       accentColor,
       enabled,
       snapshot,
-      invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
+      invalidateCaches,
+      refreshModels: () => invalidateCaches.pipe(Effect.andThen(snapshot.refresh), Effect.asVoid),
       workspaceRescans: Stream.fromQueue(workspaceRescans),
       // Unreadable settings report no limit; the thread's own notice covers a refused mode.
       runtimeModeLimitsForCwd: (cwd: string) =>

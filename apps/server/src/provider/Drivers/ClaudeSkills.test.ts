@@ -5,7 +5,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
+import {
+  discoverClaudeSkills as discoverSkills,
+  readClaudeModelSettings as readModelSettings,
+} from "./ClaudeSkills.ts";
 import { planClaudeSkillDispatch } from "./ClaudeSkillDispatch.ts";
 
 // Windows makes the managed directory fixture-controlled without reading host policy or skills.
@@ -13,6 +16,13 @@ const discoverClaudeSkills = (
   ...[config, cwd, environment = {}]: Parameters<typeof discoverSkills>
 ) =>
   discoverSkills(config, cwd, environment).pipe(
+    Effect.provideService(HostProcess.Platform, "win32"),
+  );
+
+const readClaudeModelSettings = (
+  ...[config, cwd, environment = {}]: Parameters<typeof readModelSettings>
+) =>
+  readModelSettings(config, cwd, environment).pipe(
     Effect.provideService(HostProcess.Platform, "win32"),
   );
 
@@ -1466,5 +1476,55 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         ],
       );
     }),
+  );
+
+  it.effect(
+    "reads ccswitch model settings from settings.json, resolves aliases, and reflects live switches",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-ccswitch-" });
+        const settingsPath = path.join(configDir, "settings.json");
+
+        // Initial ccswitch profile (overrides stale parent ANTHROPIC_MODEL env).
+        yield* fs.writeFileString(
+          settingsPath,
+          JSON.stringify({
+            model: "opus",
+            env: {
+              ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/api/anthropic",
+              ANTHROPIC_MODEL: "glm-4.7",
+              ANTHROPIC_DEFAULT_OPUS_MODEL: "glm-5",
+              ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-4.7",
+              ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-4.5-air",
+            },
+          }),
+        );
+        const first = yield* readClaudeModelSettings({ homePath: configDir }, undefined, {
+          ANTHROPIC_MODEL: "stale-parent-model",
+        });
+        assert.strictEqual(first.activeModel, "glm-5");
+        assert.deepEqual(first.configuredModels, ["glm-5", "glm-4.7", "glm-4.5-air"]);
+        assert.strictEqual(first.baseUrl, "https://open.bigmodel.cn/api/anthropic");
+
+        // Simulate ccswitch switching active profile to MiniMax.
+        yield* fs.writeFileString(
+          settingsPath,
+          JSON.stringify({
+            env: {
+              ANTHROPIC_BASE_URL: "https://api.minimaxi.com/anthropic",
+              ANTHROPIC_MODEL: "MiniMax-M2.5",
+              ANTHROPIC_DEFAULT_SONNET_MODEL: "MiniMax-M2.5",
+            },
+          }),
+        );
+        const switched = yield* readClaudeModelSettings({ homePath: configDir }, undefined, {
+          ANTHROPIC_MODEL: "stale-parent-model",
+        });
+        assert.strictEqual(switched.activeModel, "MiniMax-M2.5");
+        assert.deepEqual(switched.configuredModels, ["MiniMax-M2.5"]);
+        assert.strictEqual(switched.baseUrl, "https://api.minimaxi.com/anthropic");
+      }),
   );
 });

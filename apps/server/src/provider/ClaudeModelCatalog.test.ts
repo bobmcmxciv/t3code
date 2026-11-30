@@ -9,6 +9,7 @@ import {
   claudeReportedModels,
   formatClaudeVersionUpgradeMessage,
   getClaudeCatalogModelCapabilities,
+  mergeClaudeConfiguredModels,
   normalizeClaudeCatalogEffort,
   resolveClaudeCatalogApiModelId,
   resolveClaudeCatalogContextWindowTokens,
@@ -608,6 +609,67 @@ describe("Claude model catalog", () => {
     assert.strictEqual(
       maxLabel([{ maxEffortLevel: "medium" }, perModel({ opus: "high" })]),
       "Max (capped to Medium)",
+    );
+  });
+
+  it("surfaces non-catalog resolved models reported via default or family aliases", () => {
+    const reported = [
+      {
+        value: "default",
+        resolvedModel: "MiniMax-M2.5[1m]",
+        displayName: "Default",
+        description: "",
+        supportsEffort: true,
+        supportedEffortLevels: ["low", "medium", "high"] as Array<"low" | "medium" | "high">,
+      },
+      {
+        value: "opus",
+        resolvedModel: "glm-5",
+        displayName: "Opus",
+        description: "",
+      },
+    ];
+    const result = claudeReportedModels(BUNDLED_CLAUDE_MODEL_CATALOG, [], reported);
+    assert.strictEqual(result.hasNonCatalogModels, true);
+    assert.deepStrictEqual(
+      result.models.map((model) => model.slug),
+      ["MiniMax-M2.5", "glm-5"],
+    );
+  });
+
+  it("merges ccswitch-configured Claude models ahead of catalog models and marks the active model default", () => {
+    const baseModels = resolveClaudeModelsForVersion(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.120");
+    const merged = mergeClaudeConfiguredModels(BUNDLED_CLAUDE_MODEL_CATALOG, baseModels, {
+      activeModel: "glm-5",
+      configuredModels: ["glm-5", "MiniMax-M2.5", "claude-sonnet-4-6"],
+    });
+    assert.strictEqual(merged.hasNonCatalogModels, true);
+    assert.strictEqual(merged.models[0]?.slug, "glm-5");
+    assert.strictEqual(merged.models[0]?.isDefault, true);
+    assert.strictEqual(merged.models[0]?.isCustom, false);
+    assert.strictEqual(merged.models[1]?.slug, "MiniMax-M2.5");
+    assert.strictEqual(merged.models[1]?.isDefault, undefined);
+    // Built-in catalog model should not be duplicated.
+    assert.strictEqual(
+      merged.models.filter((model) => model.slug === "claude-sonnet-4-6").length,
+      1,
+    );
+
+    // When settings.model points to a built-in alias like "sonnet", promote that catalog model.
+    const allBundledModels = resolveClaudeModelsForVersion(BUNDLED_CLAUDE_MODEL_CATALOG, "99.0.0");
+    const aliasDefault = mergeClaudeConfiguredModels(
+      BUNDLED_CLAUDE_MODEL_CATALOG,
+      allBundledModels,
+      {
+        activeModel: "sonnet",
+        configuredModels: ["sonnet"],
+      },
+    );
+    assert.strictEqual(aliasDefault.hasNonCatalogModels, false);
+    assert.strictEqual(
+      aliasDefault.models.find((model) => model.isDefault)?.slug,
+      BUNDLED_CLAUDE_MODEL_CATALOG.models.find((entry) => entry.model.aliases?.includes("sonnet"))
+        ?.model.slug,
     );
   });
 });

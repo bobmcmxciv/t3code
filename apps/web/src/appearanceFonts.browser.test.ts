@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import "~/index.css";
-import { applyAppearanceFontVariables } from "./appearanceFonts";
+import { applyAppearanceFontVariables, detectClientOsPlatform } from "./appearanceFonts";
 
 function renderedFontSize(style: (probe: HTMLElement) => void): string {
   const probe = document.createElement("div");
@@ -86,6 +86,59 @@ describe("applyAppearanceFontVariables", () => {
     } finally {
       if (style === null) root.removeAttribute("style");
       else root.setAttribute("style", style);
+    }
+  });
+
+  it("detects client OS platform and scales default code font with root rem", () => {
+    expect(detectClientOsPlatform({ platform: "MacIntel", userAgent: "Macintosh" })).toBe("mac");
+    expect(detectClientOsPlatform({ platform: "Win32", userAgent: "Windows NT 10.0" })).toBe(
+      "windows",
+    );
+    expect(
+      detectClientOsPlatform({
+        userAgentData: { platform: "Windows" },
+        platform: "Win32",
+        userAgent: "Windows NT 10.0",
+      }),
+    ).toBe("windows");
+    expect(
+      detectClientOsPlatform({ platform: "iPhone", userAgent: "iPhone OS 18_0 like Mac OS X" }),
+    ).toBe("other");
+
+    const root = document.documentElement;
+    const style = root.getAttribute("style");
+    const prevOs = root.dataset.os;
+    try {
+      delete root.dataset.os;
+      applyAppearanceFontVariables(root, {
+        sans: "",
+        code: "",
+        composer: "",
+        sizeInterface: 16,
+        sizePrompt: 14,
+        sizeCode: 13,
+        smoothing: true,
+        separate: false,
+      });
+      expect(root.style.getPropertyValue("--font-size-code")).toBe("0.8125rem");
+      expect(root.dataset.os).toBeTruthy();
+
+      applyAppearanceFontVariables(root, {
+        sans: "",
+        code: "",
+        composer: "",
+        sizeInterface: 16,
+        sizePrompt: 14,
+        sizeCode: 15,
+        smoothing: true,
+        separate: false,
+      });
+      expect(root.style.getPropertyValue("--font-size-code")).toBe("15px");
+    } finally {
+      if (style === null) root.removeAttribute("style");
+      else root.setAttribute("style", style);
+      if (prevOs === undefined) delete root.dataset.os;
+      else root.dataset.os = prevOs;
     }
   });
 });

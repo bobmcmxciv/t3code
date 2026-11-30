@@ -53,6 +53,8 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import type * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+import { applyCodexModelCatalog } from "./codexModelCatalog.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import {
@@ -88,6 +90,11 @@ const CodexRoutingConfig = Schema.Struct({
   ),
 });
 const decodeCodexRoutingConfig = Schema.decodeUnknownOption(CodexRoutingConfig);
+
+const CodexModelConfig = Schema.Struct({
+  model: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+const decodeCodexModelConfig = Schema.decodeUnknownOption(CodexModelConfig);
 
 const CodexCyberAccessConfig = Schema.Struct({
   daybreak: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
@@ -165,6 +172,7 @@ export interface CodexAppServerProviderSnapshot {
   readonly rateLimits?: CodexRateLimitsProbe;
   readonly version: string | undefined;
   readonly models: ReadonlyArray<ServerProviderModel> | undefined;
+  readonly configuredModel?: string | undefined;
   readonly serviceTier?: string | undefined;
   /** Undefined when `config/read` failed, so T3 cannot know Codex's default program. */
   readonly daybreakEnabled?: boolean | undefined;
@@ -358,6 +366,48 @@ function parseCodexModelListResponse(
     ...(model.isDefault ? { isDefault: true } : {}),
     capabilities: mapCodexModelCapabilities(model),
   }));
+}
+
+export function applyConfiguredCodexModel(
+  models: ReadonlyArray<ServerProviderModel>,
+  configuredModel: string | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  const slug = configuredModel?.trim();
+  if (!slug) {
+    return models;
+  }
+  const normalized = slug.toLowerCase();
+  const existing = models.find((model) => model.slug.toLowerCase() === normalized);
+  if (existing) {
+    return models.map((model) => {
+      if (model.slug === existing.slug) {
+        return model.isDefault ? model : { ...model, isDefault: true };
+      }
+      if (!model.isDefault) {
+        return model;
+      }
+      const { isDefault: _isDefault, ...rest } = model;
+      return rest;
+    });
+  }
+  const fallbackCapabilities = models.find((model) => model.capabilities)?.capabilities ?? null;
+  const cleared = models.map((model) => {
+    if (!model.isDefault) {
+      return model;
+    }
+    const { isDefault: _isDefault, ...rest } = model;
+    return rest;
+  });
+  return [
+    {
+      slug,
+      name: formatCodexModelName(slug),
+      isCustom: false,
+      isDefault: true,
+      capabilities: fallbackCapabilities,
+    },
+    ...cleared,
+  ];
 }
 
 export function applyPreferredCodexDefaultModel(
@@ -813,6 +863,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   );
 
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
+  const configuredModelRaw = Option.getOrUndefined(decodeCodexModelConfig(config))?.model?.trim();
   return {
     account: accountResponse,
     endpoint: config ? codexCustomEndpoint(config) : undefined,
@@ -820,6 +871,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     ...(rateLimits ? { rateLimits } : {}),
     version,
     models,
+    ...(configuredModelRaw ? { configuredModel: configuredModelRaw } : {}),
     serviceTier: config?.service_tier ?? undefined,
     daybreakEnabled: config === undefined ? undefined : cyberAccess?.daybreak === true,
     // An unread config cannot rule out an API key with the programs turned off.
@@ -1177,6 +1229,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   > = probeCodexAppServerProvider,
   environment?: NodeJS.ProcessEnv,
   managedAuth?: ServerProvider["auth"],
+  modelCatalog?: ModelCatalog.ProviderCatalog,
 ): Effect.fn.Return<
   ServerProviderDraft,
   ServerSettingsError,
@@ -1299,7 +1352,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
             checkedAt,
           });
 
-  return buildServerProvider({
+  const baseDraft = buildServerProvider({
     presentation: CODEX_PRESENTATION,
     enabled: codexSettings.enabled,
     checkedAt,
@@ -1338,6 +1391,12 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       ...(managedAuth ? {} : { usageLimits }),
     },
   });
+  const catalogApplied =
+    modelCatalog === undefined ? baseDraft : applyCodexModelCatalog(baseDraft, modelCatalog);
+  return {
+    ...catalogApplied,
+    models: applyConfiguredCodexModel(catalogApplied.models, snapshot.configuredModel),
+  };
 });
 
 export { makePendingCodexProvider };
