@@ -602,9 +602,15 @@ class T3LocalTtsModule : Module() {
 
       val synthElapsedSec = (System.nanoTime() - startNs) / 1_000_000_000.0
       if (!cancelled && startedTrack && activeGeneration.get() == generation) {
-        // Wait briefly for hardware buffer drain on MODE_STREAM AudioTrack
+        // Wait for remaining buffered PCM frames to drain through hardware before stopping/releasing.
         try {
           track.stop()
+          val drainDeadlineNs = System.nanoTime() + 1_500_000_000L
+          while (activeGeneration.get() == generation && System.nanoTime() < drainDeadlineNs) {
+            val playedFrames = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            if (playedFrames >= totalSamples) break
+            Thread.sleep(20)
+          }
         } catch (_: Throwable) {}
       }
       val audioSec = if (sampleRate > 0) totalSamples.toDouble() / sampleRate.toDouble() else 0.0
