@@ -557,16 +557,12 @@ class T3LocalTtsModule : Module() {
     var cancelled = false
 
     try {
-      engine.generateWithCallback(
-        text = text,
-        sid = max(0, speakerId),
-        speed = speed.coerceIn(0.5f, 2.0f),
-      ) { samples ->
+      val chunkCallback = T3LocalTtsChunkCallback { samples ->
         if (activeGeneration.get() != generation) {
           cancelled = true
-          return@generateWithCallback 0
+          return@T3LocalTtsChunkCallback 0
         }
-        if (samples.isEmpty()) return@generateWithCallback 1
+        if (samples.isEmpty()) return@T3LocalTtsChunkCallback 1
         if (firstChunkMs < 0.0) {
           firstChunkMs = (System.nanoTime() - startNs) / 1_000_000.0
         }
@@ -582,12 +578,12 @@ class T3LocalTtsModule : Module() {
         while (offset < pcm16.size) {
           if (activeGeneration.get() != generation) {
             cancelled = true
-            return@generateWithCallback 0
+            return@T3LocalTtsChunkCallback 0
           }
           val written = track.write(pcm16, offset, pcm16.size - offset, AudioTrack.WRITE_BLOCKING)
           if (written <= 0) {
             cancelled = true
-            return@generateWithCallback 0
+            return@T3LocalTtsChunkCallback 0
           }
           offset += written
         }
@@ -599,6 +595,12 @@ class T3LocalTtsModule : Module() {
           1
         }
       }
+      engine.generateWithCallback(
+        text = text,
+        sid = max(0, speakerId),
+        speed = speed.coerceIn(0.5f, 2.0f),
+        callback = chunkCallback,
+      )
 
       val synthElapsedSec = (System.nanoTime() - startNs) / 1_000_000_000.0
       if (!cancelled && startedTrack && activeGeneration.get() == generation) {
@@ -631,4 +633,14 @@ class T3LocalTtsModule : Module() {
       } catch (_: Throwable) {}
     }
   }
+}
+
+/**
+ * Explicit named Function1 implementation kept by consumer-rules.pro so libsherpa-onnx-jni.so's
+ * JNI lookup GetMethodID(cls, "invoke", "([F)Ljava/lang/Integer;") is never stripped by R8.
+ */
+class T3LocalTtsChunkCallback(
+  private val onSamples: (FloatArray) -> Int,
+) : (FloatArray) -> Int {
+  override fun invoke(samples: FloatArray): Int = onSamples(samples)
 }

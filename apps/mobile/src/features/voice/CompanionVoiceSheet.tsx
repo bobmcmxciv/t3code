@@ -257,7 +257,10 @@ export function CompanionVoiceSheet(props: CompanionVoiceSheetProps) {
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1 bg-screen"
-        style={{ paddingBottom: Math.max(insets.bottom, 16) }}
+        style={{
+          paddingTop: Platform.OS === "android" ? insets.top : 0,
+          paddingBottom: Math.max(insets.bottom, 16),
+        }}
       >
         {/* Top bar */}
         <View className="flex-row items-center justify-between border-b border-border-subtle bg-header px-4 py-3">
