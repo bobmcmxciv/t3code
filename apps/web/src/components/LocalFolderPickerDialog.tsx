@@ -120,11 +120,7 @@ export function LocalFolderPickerDialogHost() {
   return request ? <LocalFolderPickerController key={session} request={request} /> : null;
 }
 
-function LocalFolderPickerController({
-  request,
-}: {
-  readonly request: LocalFolderPickerRequest;
-}) {
+function LocalFolderPickerController({ request }: { readonly request: LocalFolderPickerRequest }) {
   const gt = useGT();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
@@ -197,7 +193,7 @@ function LocalFolderPickerController({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Please select a valid folder"),
+          title: gt`Please select a valid folder`,
         }),
       );
       return;
@@ -226,7 +222,7 @@ function LocalFolderPickerController({
         toastManager.add(
           stackedThreadToast({
             type: "success",
-            title: gt("Selected project folder"),
+            title: gt`Selected project folder`,
             description: folderPath,
           }),
         );
@@ -235,8 +231,7 @@ function LocalFolderPickerController({
       }
 
       const bindProject =
-        request.bindProjectRef &&
-        request.bindProjectRef.environmentId === environmentId
+        request.bindProjectRef && request.bindProjectRef.environmentId === environmentId
           ? (projects.find(
               (project) =>
                 project.environmentId === environmentId &&
@@ -255,12 +250,14 @@ function LocalFolderPickerController({
         });
         if (updateResult._tag === "Failure") {
           const error = squashAtomCommandFailure(updateResult);
-          throw error instanceof Error ? error : new Error(m(msg("Could not update project folder.")));
+          throw error instanceof Error
+            ? error
+            : new Error(m(msg("Could not update project folder.")));
         }
         toastManager.add(
           stackedThreadToast({
             type: "success",
-            title: gt("Updated folder for {name}", { name: bindProject.title }),
+            title: gt`Updated folder for ${{ name: bindProject.title }}`,
             description: folderPath,
           }),
         );
@@ -285,7 +282,11 @@ function LocalFolderPickerController({
       }
       const targetRef = scopeProjectRef(environmentId, projectId);
       const createdProject = await waitForProject(targetRef, 4_000).catch(() => null);
-      if (request.draftId && createdProject !== null && moveDraftToProject(request.draftId, createdProject)) {
+      if (
+        request.draftId &&
+        createdProject !== null &&
+        moveDraftToProject(request.draftId, createdProject)
+      ) {
         await navigate({ to: "/draft/$draftId", params: { draftId: request.draftId } });
       } else {
         await openProjectDraft(targetRef);
@@ -293,7 +294,7 @@ function LocalFolderPickerController({
       toastManager.add(
         stackedThreadToast({
           type: "success",
-          title: gt("Added project folder"),
+          title: gt`Added project folder`,
           description: folderPath,
         }),
       );
@@ -302,11 +303,11 @@ function LocalFolderPickerController({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not select folder"),
+          title: gt`Could not select folder`,
           description:
             error instanceof Error && error.message.trim().length > 0
               ? error.message
-              : gt("Please try again."),
+              : gt`Please try again.`,
         }),
       );
     } finally {
@@ -381,145 +382,148 @@ function LocalFolderPickerController({
           <DialogTitle>
             <span className="inline-flex items-center gap-2">
               <FolderOpenIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-              <span>{gt("Choose local folder")}</span>
+              <span>{gt`Choose local folder`}</span>
             </span>
           </DialogTitle>
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-3">
-          {connectedEnvs.length > 1 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {connectedEnvs.map((env) => {
-                const active = env.environmentId === selectedEnvId;
-                return (
+            {connectedEnvs.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {connectedEnvs.map((env) => {
+                  const active = env.environmentId === selectedEnvId;
+                  return (
+                    <button
+                      key={env.environmentId}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setSelectedEnvId(env.environmentId);
+                        lastResolvedParentRef.current = null;
+                        setBrowsePath("~");
+                        setPathInput("~");
+                      }}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+                        active
+                          ? "border-foreground/30 bg-accent text-foreground"
+                          : "border-border/60 bg-background text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                      )}
+                    >
+                      <EnvironmentMachineIcon
+                        kind={resolveEnvironmentMachineKind(env.serverConfig)}
+                        className="size-3.5 shrink-0"
+                      />
+                      <span className="max-w-36 truncate">{env.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <form className="flex items-center gap-1.5" onSubmit={handlePathSubmit}>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                aria-label={gt`Parent folder`}
+                disabled={submitting || parentDirectoryOf(resolvedCurrentDir) === null}
+                onClick={handleGoUp}
+              >
+                <ArrowUpIcon className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                aria-label={gt`Home folder`}
+                disabled={submitting}
+                onClick={() => navigateToDirectory("~")}
+              >
+                <HomeIcon className="size-3.5" />
+              </Button>
+              <Input
+                data-testid="local-folder-path-input"
+                aria-label={gt`Folder path`}
+                value={pathInput}
+                disabled={submitting}
+                onChange={(event) => setPathInput(event.target.value)}
+                placeholder={gt`Enter or browse folder path`}
+                className="min-w-0 flex-1"
+              />
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                aria-label={gt`Refresh`}
+                disabled={submitting}
+                onClick={() => setBrowseRevision((v) => v + 1)}
+              >
+                <RefreshCwIcon className="size-3.5" />
+              </Button>
+            </form>
+
+            <div
+              key={`${selectedEnvId ?? ""}:${browseRevision}`}
+              data-testid="local-folder-entries"
+              className="flex h-72 flex-col overflow-y-auto rounded-lg border border-border/70 bg-background/60 p-1"
+            >
+              {!browseQuery.isSuccess && browseQuery.error === null && entries.length === 0 ? (
+                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+                  <Loader2Icon className="size-4 animate-spin" />
+                  <span>{gt`Loading folders...`}</span>
+                </div>
+              ) : browseQuery.error ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-destructive">
+                  <span>{browseQuery.error}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => navigateToDirectory("~")}
+                  >
+                    {gt`Back to home folder`}
+                  </Button>
+                </div>
+              ) : entries.length === 0 ? (
+                <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+                  {gt`No subfolders in this directory`}
+                </div>
+              ) : (
+                entries.map((entry) => (
                   <button
-                    key={env.environmentId}
+                    key={entry.fullPath}
                     type="button"
                     disabled={submitting}
-                    onClick={() => {
-                      setSelectedEnvId(env.environmentId);
-                      lastResolvedParentRef.current = null;
-                      setBrowsePath("~");
-                      setPathInput("~");
+                    onClick={() => navigateToDirectory(entry.fullPath)}
+                    onDoubleClick={() => {
+                      if (selectedEnvId !== null) {
+                        void applyPickedFolder(selectedEnvId, entry.fullPath);
+                      }
                     }}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-                      active
-                        ? "border-foreground/30 bg-accent text-foreground"
-                        : "border-border/60 bg-background text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                    )}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
                   >
-                    <EnvironmentMachineIcon
-                      kind={resolveEnvironmentMachineKind(env.serverConfig)}
-                      className="size-3.5 shrink-0"
+                    <FolderIcon
+                      className="size-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
                     />
-                    <span className="max-w-36 truncate">{env.label}</span>
+                    <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                   </button>
-                );
-              })}
+                ))
+              )}
             </div>
-          ) : null}
 
-          <form className="flex items-center gap-1.5" onSubmit={handlePathSubmit}>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              aria-label={gt("Parent folder")}
-              disabled={submitting || parentDirectoryOf(resolvedCurrentDir) === null}
-              onClick={handleGoUp}
-            >
-              <ArrowUpIcon className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              aria-label={gt("Home folder")}
-              disabled={submitting}
-              onClick={() => navigateToDirectory("~")}
-            >
-              <HomeIcon className="size-3.5" />
-            </Button>
-            <Input
-              data-testid="local-folder-path-input"
-              aria-label={gt("Folder path")}
-              value={pathInput}
-              disabled={submitting}
-              onChange={(event) => setPathInput(event.target.value)}
-              placeholder={gt("Enter or browse folder path")}
-              className="min-w-0 flex-1"
-            />
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              aria-label={gt("Refresh")}
-              disabled={submitting}
-              onClick={() => setBrowseRevision((v) => v + 1)}
-            >
-              <RefreshCwIcon className="size-3.5" />
-            </Button>
-          </form>
-
-          <div
-            key={`${selectedEnvId ?? ""}:${browseRevision}`}
-            data-testid="local-folder-entries"
-            className="flex h-72 flex-col overflow-y-auto rounded-lg border border-border/70 bg-background/60 p-1"
-          >
-            {!browseQuery.isSuccess && browseQuery.error === null && entries.length === 0 ? (
-              <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
-                <Loader2Icon className="size-4 animate-spin" />
-                <span>{gt("Loading folders...")}</span>
-              </div>
-            ) : browseQuery.error ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-destructive">
-                <span>{browseQuery.error}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => navigateToDirectory("~")}
-                >
-                  {gt("Back to home folder")}
-                </Button>
-              </div>
-            ) : entries.length === 0 ? (
-              <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-                {gt("No subfolders in this directory")}
-              </div>
-            ) : (
-              entries.map((entry) => (
-                <button
-                  key={entry.fullPath}
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => navigateToDirectory(entry.fullPath)}
-                  onDoubleClick={() => {
-                    if (selectedEnvId !== null) {
-                      void applyPickedFolder(selectedEnvId, entry.fullPath);
-                    }
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                >
-                  <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                </button>
-              ))
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground">
-            <span className="shrink-0">
-              {selectedEnv ? `${selectedEnv.label}:` : gt("Current folder:")}
-            </span>
-            <code
-              data-testid="local-folder-selected-path"
-              className="min-w-0 flex-1 truncate font-mono text-foreground"
-            >
-              {resolvedCurrentDir}
-            </code>
-          </div>
+            <div className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground">
+              <span className="shrink-0">
+                {selectedEnv ? `${selectedEnv.label}:` : gt`Current folder:`}
+              </span>
+              <code
+                data-testid="local-folder-selected-path"
+                className="min-w-0 flex-1 truncate font-mono text-foreground"
+              >
+                {resolvedCurrentDir}
+              </code>
+            </div>
           </div>
         </DialogPanel>
         <DialogFooter variant="bare">
@@ -529,7 +533,7 @@ function LocalFolderPickerController({
             disabled={submitting}
             onClick={closeLocalFolderPicker}
           >
-            {gt("Cancel")}
+            {gt`Cancel`}
           </Button>
           <Button
             type="button"
@@ -541,7 +545,7 @@ function LocalFolderPickerController({
               }
             }}
           >
-            {submitting ? gt("Selecting...") : gt("Select this folder")}
+            {submitting ? gt`Selecting...` : gt`Select this folder`}
           </Button>
         </DialogFooter>
       </DialogPopup>

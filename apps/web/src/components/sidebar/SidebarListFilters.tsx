@@ -64,32 +64,32 @@ export function SidebarEnvironmentFilter(props: {
               type="button"
               data-testid="sidebar-env-filter-full"
               data-active={selected !== undefined ? "" : undefined}
-              aria-label={gt("Filter threads by environment")}
+              aria-label={gt`Filter threads by environment`}
               className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-sidebar-border/80 bg-background/70 px-2.5 text-xs font-medium text-sidebar-foreground transition-colors outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-hover"
             />
           ) : (
             <SidebarFilterChip
               active={selected !== undefined}
-              aria-label={gt("Filter threads by environment")}
+              aria-label={gt`Filter threads by environment`}
             />
           )
         }
       >
         {props.fullWidth ? (
           <>
-            <span className="min-w-0 truncate">{selected?.label ?? gt("All environments")}</span>
+            <span className="min-w-0 truncate">{selected?.label ?? gt`All environments`}</span>
             <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-60" />
           </>
         ) : (
           <>
             <ServerIcon aria-hidden className="size-3 shrink-0" />
-            <span className="min-w-0 truncate">{selected?.label ?? gt("All environments")}</span>
+            <span className="min-w-0 truncate">{selected?.label ?? gt`All environments`}</span>
           </>
         )}
       </MenuTrigger>
       <MenuPopup align="start" className="max-w-72">
         <MenuRadioGroup
-          aria-label={gt("Filter threads by environment")}
+          aria-label={gt`Filter threads by environment`}
           value={props.selectedEnvironmentId ?? ALL_ENVIRONMENTS_VALUE}
           onValueChange={(next: string) =>
             props.onChange(
@@ -102,7 +102,7 @@ export function SidebarEnvironmentFilter(props: {
         >
           <MenuRadioItem value={ALL_ENVIRONMENTS_VALUE} closeOnClick>
             <span className="flex min-w-0 items-center gap-3">
-              <span className="min-w-0 flex-1 truncate">{gt("All environments")}</span>
+              <span className="min-w-0 flex-1 truncate">{gt`All environments`}</span>
               <MenuRadioItemIndicator />
             </span>
           </MenuRadioItem>
@@ -124,7 +124,7 @@ export function SidebarEnvironmentFilter(props: {
                 <span className="min-w-0 flex-1 truncate">{environment.label}</span>
                 {environment.connected ? null : (
                   <span className="shrink-0 text-xs text-muted-foreground">
-                    {gt("Offline", { $context: "environment connection state" })}
+                    {gt({ context: "environment connection state" })`Offline`}
                   </span>
                 )}
                 <MenuRadioItemIndicator />
@@ -156,7 +156,7 @@ export function SidebarListFilters(props: {
       {props.filtered ? (
         <button
           type="button"
-          aria-label={gt("Clear thread filters")}
+          aria-label={gt`Clear thread filters`}
           onClick={props.onClear}
           className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >

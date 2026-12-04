@@ -75,10 +75,8 @@ export const ComposerContextIndicator = memo(function ComposerContextIndicator(p
             data-tone={presentation.tone}
             aria-label={
               presentation.percent !== null
-                ? gt("Context window {used}% used", { used: presentation.percent })
-                : gt("Context window {usedTokens} tokens used", {
-                    usedTokens: presentation.usedTokensLabel,
-                  })
+                ? gt`Context window ${{ used: presentation.percent }}% used`
+                : gt`Context window ${{ usedTokens: presentation.usedTokensLabel }} tokens used`
             }
             className={cn(
               "inline-flex h-6 shrink-0 select-none items-center gap-1 rounded-full px-1.5 text-2xs tabular-nums transition-colors outline-none hover:bg-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
@@ -128,17 +126,12 @@ export const ComposerContextIndicator = memo(function ComposerContextIndicator(p
         <div className="flex flex-col gap-0.5 text-xs">
           <span className="font-medium text-foreground">
             {presentation.percent !== null
-              ? gt("Context: {used}% used", { used: presentation.percent })
-              : gt("Context: {usedTokens} tokens used", {
-                  usedTokens: presentation.usedTokensLabel,
-                })}
+              ? gt`Context: ${{ used: presentation.percent }}% used`
+              : gt`Context: ${{ usedTokens: presentation.usedTokensLabel }} tokens used`}
           </span>
           {presentation.maxTokens !== null ? (
             <span className="text-muted-foreground tabular-nums">
-              {gt("{used} of {max} tokens", {
-                used: usage.usedTokens.toLocaleString(locale),
-                max: presentation.maxTokens.toLocaleString(locale),
-              })}
+              {gt`${{ used: usage.usedTokens.toLocaleString(locale) }} of ${{ max: presentation.maxTokens.toLocaleString(locale) }} tokens`}
             </span>
           ) : null}
           {compactionLine ? <span className="text-muted-foreground">{compactionLine}</span> : null}

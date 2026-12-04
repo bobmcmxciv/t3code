@@ -131,15 +131,15 @@ function CreateGroupDialog({ request }: { readonly request: CreateGroupDialogReq
       <DialogPopup className="max-w-md" data-testid="create-group-dialog">
         <form className="contents" onSubmit={(event) => void handleSubmit(event)}>
           <DialogHeader>
-            <DialogTitle>{uiLabel("新建分组", gt("New group"))}</DialogTitle>
+            <DialogTitle>{uiLabel("新建分组", gt`New group`)}</DialogTitle>
           </DialogHeader>
           <DialogPanel>
             <Input
               ref={inputRef}
               autoFocus
               data-testid="create-group-name-input"
-              aria-label={uiLabel("分组名称", gt("Group name"))}
-              placeholder={uiLabel("输入分组名称", gt("Enter group name"))}
+              aria-label={uiLabel("分组名称", gt`Group name`)}
+              placeholder={uiLabel("输入分组名称", gt`Enter group name`)}
               value={groupName}
               disabled={submitting}
               onChange={(event) => setGroupName(event.target.value)}
@@ -152,10 +152,10 @@ function CreateGroupDialog({ request }: { readonly request: CreateGroupDialogReq
               disabled={submitting}
               onClick={closeCreateGroupDialog}
             >
-              {uiLabel("取消", gt("Cancel"))}
+              {uiLabel("取消", gt`Cancel`)}
             </Button>
             <Button type="submit" data-testid="create-group-save-btn" disabled={!canSubmit}>
-              {submitting ? uiLabel("保存中...", gt("Saving...")) : uiLabel("保存", gt("Save"))}
+              {submitting ? uiLabel("保存中...", gt`Saving...`) : uiLabel("保存", gt`Save`)}
             </Button>
           </DialogFooter>
         </form>

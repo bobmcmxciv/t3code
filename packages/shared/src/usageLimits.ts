@@ -48,6 +48,18 @@ export function exhaustedUsageWindow(
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
       return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
     }
+    case "antigravity": {
+      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
+      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
+      return exhausted.find((window) => {
+        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
+        return (
+          pool === undefined ||
+          family === undefined ||
+          (pool === "gemini") === (family === "gemini")
+        );
+      });
+    }
     case "codex": {
       // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
       const hasPlanWindows = windows.some(
@@ -236,7 +248,10 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
     const normalizedEmail = report.email?.trim().toLowerCase();
     const fp = report.usageLimits?.credentialFingerprint?.trim();
     if (normalizedEmail && fp) {
-      emailByFingerprint.set(`${report.driver}:credential:${fp}`, `${report.driver}:${normalizedEmail}`);
+      emailByFingerprint.set(
+        `${report.driver}:credential:${fp}`,
+        `${report.driver}:${normalizedEmail}`,
+      );
     }
   }
   const canonicalBaseKey = (report: AccountReport): string | null => {
@@ -495,7 +510,10 @@ function hasSharedTimedWindowSignature(
     if (!other?.resetsAt) continue;
     const resetDelta = Math.abs(Date.parse(w.resetsAt) - Date.parse(other.resetsAt));
     const pctDelta = Math.abs((w.usedPercent ?? 0) - (other.usedPercent ?? 0));
-    if (resetDelta > SHARED_WINDOW_RESET_TOLERANCE_MS || pctDelta > SHARED_WINDOW_PERCENT_TOLERANCE) {
+    if (
+      resetDelta > SHARED_WINDOW_RESET_TOLERANCE_MS ||
+      pctDelta > SHARED_WINDOW_PERCENT_TOLERANCE
+    ) {
       return false;
     }
     matched += 1;

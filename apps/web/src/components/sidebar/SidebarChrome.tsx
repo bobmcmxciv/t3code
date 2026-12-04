@@ -103,7 +103,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         <SidebarTrigger
           variant={backdropVariant ? "media-navigation" : "ghost"}
           className="relative top-auto translate-y-0"
-          aria-label={gt("Toggle main sidebar")}
+          aria-label={gt`Toggle main sidebar`}
         />
       </div>
       <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
@@ -140,13 +140,13 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                     searchActive ? "secondary" : backdropVariant ? "media-navigation" : "ghost"
                   }
                   data-testid="sidebar-search-toggle"
-                  aria-label={gt("Search threads")}
+                  aria-label={gt`Search threads`}
                   aria-pressed={searchActive}
                   className="size-7"
                   onClick={onToggleSearch}
                 />
               }
-              label={gt("Search threads")}
+              label={gt`Search threads`}
             >
               <SearchIcon className="size-3.5" aria-hidden="true" />
             </SharedTooltipTrigger>
@@ -158,13 +158,13 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                 variant={backdropVariant ? "media-navigation" : "ghost"}
                 data-testid="sidebar-collapse-toggle"
                 className="hidden size-7 md:inline-flex"
-                aria-label={gt("Toggle main sidebar")}
+                aria-label={gt`Toggle main sidebar`}
               />
             }
             label={
               sidebarToggleShortcutLabel
-                ? gt("Toggle main sidebar ({shortcut})", { shortcut: sidebarToggleShortcutLabel })
-                : gt("Toggle main sidebar")
+                ? gt`Toggle main sidebar (${{ shortcut: sidebarToggleShortcutLabel }})`
+                : gt`Toggle main sidebar`
             }
           />
         </div>
@@ -231,7 +231,7 @@ function HistoryNavigationButton({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const enabled = useCanNavigateHistory(direction);
   const gt = useGT();
-  const label = direction === "back" ? gt("Go back") : gt("Go forward");
+  const label = direction === "back" ? gt`Go back` : gt`Go forward`;
   const shortcutLabel = shortcutLabelForCommand(
     keybindings,
     direction === "back" ? "navigation.back" : "navigation.forward",
@@ -275,7 +275,7 @@ function SidebarBrand({
   const gt = useGT();
   return (
     <Link
-      aria-label={compactGroupsMode ? gt("BOBuddy home") : gt("Hapi Code home")}
+      aria-label={compactGroupsMode ? gt`BOBuddy home` : gt`Hapi Code home`}
       data-testid={compactGroupsMode ? "sidebar-brand-bobuddy" : undefined}
       className={cn(
         "relative z-10 hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
@@ -390,8 +390,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       toastManager.add(
         stackedThreadToast({
           type: "info",
-          title: gt("No connected environments"),
-          description: gt("Connect to a machine before restarting model runtimes."),
+          title: gt`No connected environments`,
+          description: gt`Connect to a machine before restarting model runtimes.`,
         }),
       );
       return;
@@ -440,25 +440,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       if (refreshedEnvCount > 0) {
         const detail =
           scheduledRuntimeCount > 0
-            ? gt(
-                "Refreshed {envs} environment(s); {restarted} runtime(s) restarted and {scheduled} scheduled after active turns.",
-                {
-                  envs: refreshedEnvCount,
-                  restarted: restartedRuntimeCount,
-                  scheduled: scheduledRuntimeCount,
-                },
-              )
-            : gt(
-                "Refreshed {envs} environment(s) and recycled {restarted} active provider runtime(s).",
-                {
-                  envs: refreshedEnvCount,
-                  restarted: restartedRuntimeCount,
-                },
-              );
+            ? gt`Refreshed ${{ envs: refreshedEnvCount }} environment(s); ${{ restarted: restartedRuntimeCount }} runtime(s) restarted and ${{ scheduled: scheduledRuntimeCount }} scheduled after active turns.`
+            : gt`Refreshed ${{ envs: refreshedEnvCount }} environment(s) and recycled ${{ restarted: restartedRuntimeCount }} active provider runtime(s).`;
         toastManager.add(
           stackedThreadToast({
             type: "success",
-            title: gt("Model services reloaded"),
+            title: gt`Model services reloaded`,
             description: detail,
           }),
         );
@@ -466,8 +453,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt("Could not reload model services"),
-            description: gt("Check environment connections and try again."),
+            title: gt`Could not reload model services`,
+            description: gt`Check environment connections and try again.`,
           }),
         );
       }
@@ -526,32 +513,32 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         <>
           <SidebarUtilityItem
             icon={<SettingsIcon />}
-            label={gt("Settings")}
+            label={gt`Settings`}
             onClick={handleSettingsClick}
           />
           {pullRequestsSupported ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
-              label={gt("Pull requests")}
+              label={gt`Pull requests`}
               onClick={handlePullRequestsClick}
             />
           ) : null}
           {issuesSupported ? (
             <SidebarUtilityItem
               icon={<IssueGlyph.issue />}
-              label={gt("Issues", { $context: "sidebar link to the list of issues" })}
+              label={gt({ context: "sidebar link to the list of issues" })`Issues`}
               onClick={handleIssuesClick}
             />
           ) : null}
           <SidebarUtilityItem
             icon={<ChartNoAxesColumnIcon />}
-            label={gt("Usage")}
+            label={gt`Usage`}
             onClick={handleUsageClick}
           />
           {companionPortalUrl ? (
             <SidebarUtilityItem
               icon={<LayoutGridIcon />}
-              label={gt("节点与状态")}
+              label={gt`节点与状态`}
               onClick={handleWorkbenchClick}
             />
           ) : null}
@@ -559,8 +546,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             icon={resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
             label={
               resolvedTheme === "dark"
-                ? gt("Switch to light appearance")
-                : gt("Switch to dark appearance")
+                ? gt`Switch to light appearance`
+                : gt`Switch to dark appearance`
             }
             onClick={() => setAppearanceMode(resolvedTheme === "dark" ? "light" : "dark")}
             testId="sidebar-theme-toggle"
@@ -574,8 +561,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             }
             label={
               restartingProviders
-                ? gt("Reloading model services…")
-                : gt("Restart model services & reload config")
+                ? gt`Reloading model services…`
+                : gt`Restart model services & reload config`
             }
             disabled={restartingProviders}
             onClick={handleRestartProvidersClick}
@@ -592,9 +579,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
-      <SidebarHostPressureWarning />
-      <SidebarProviderUpdatePill />
-      <SidebarUpdateArchitectureWarning />
+      {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
+      <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+        <SidebarHostPressureWarning />
+        <SidebarProviderUpdatePill />
+        <SidebarUpdateArchitectureWarning />
+      </div>
       <SidebarUtilityMenu />
     </SidebarFooter>
   );

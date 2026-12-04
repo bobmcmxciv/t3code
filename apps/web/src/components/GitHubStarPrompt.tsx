@@ -5,3 +5,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
  * GitHub credentials to star repositories.
  */
 export async function recordPromptSent(_environmentId: EnvironmentId): Promise<void> {}
+
+export function startGitHubStarPromptSync(): () => void {
+  return () => {};
+}

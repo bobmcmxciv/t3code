@@ -149,8 +149,8 @@ export function DraftGroupSelector({
       ? (items.find((i) => i.value === activeGroup.projectKey) ?? null)
       : null;
   const triggerLabel = hasSelectedGroup
-    ? (activeGroup?.displayName ?? activeProjectTitle ?? uiLabel("选择分组", gt("Select group")))
-    : uiLabel("选择分组", gt("Select group"));
+    ? (activeGroup?.displayName ?? activeProjectTitle ?? uiLabel("选择分组", gt`Select group`))
+    : uiLabel("选择分组", gt`Select group`);
 
   const handleCreateGroup = () => {
     setOpen(false);
@@ -234,7 +234,7 @@ export function DraftGroupSelector({
             type="button"
             data-testid="draft-group-selector"
             data-has-group={hasSelectedGroup ? "true" : "false"}
-            aria-label={uiLabel("选择分组", gt("Select group"))}
+            aria-label={uiLabel("选择分组", gt`Select group`)}
             className={cn(
               "inline-flex h-7 max-w-60 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             )}
@@ -253,8 +253,8 @@ export function DraftGroupSelector({
       </ComboboxTrigger>
       <ComboboxPopup align="start" side="top" className="w-72 overflow-hidden">
         <ComboboxSearchInput
-          aria-label={uiLabel("搜索分组", gt("Search groups"))}
-          placeholder={uiLabel("搜索分组", gt("Search groups"))}
+          aria-label={uiLabel("搜索分组", gt`Search groups`)}
+          placeholder={uiLabel("搜索分组", gt`Search groups`)}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -297,7 +297,7 @@ export function DraftGroupSelector({
             className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
           >
             <FolderPlusIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span>{uiLabel("新建分组", gt("New group"))}</span>
+            <span>{uiLabel("新建分组", gt`New group`)}</span>
           </button>
           <button
             type="button"
@@ -306,7 +306,7 @@ export function DraftGroupSelector({
             className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
           >
             <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span>{uiLabel("选择本地文件夹", gt("Choose local folder"))}</span>
+            <span>{uiLabel("选择本地文件夹", gt`Choose local folder`)}</span>
           </button>
           {hasSelectedGroup && clearTargetEnvId !== null ? (
             <button
@@ -316,7 +316,7 @@ export function DraftGroupSelector({
               className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
             >
               <FolderXIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <span>{uiLabel("不使用分组", gt("No group"))}</span>
+              <span>{uiLabel("不使用分组", gt`No group`)}</span>
             </button>
           ) : null}
         </div>
