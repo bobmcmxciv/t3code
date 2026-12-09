@@ -61,6 +61,7 @@ import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
+import { ScrollArea } from "../ui/scroll-area";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
@@ -499,82 +500,114 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
 
   return (
-    <SidebarMenu className="flex-row items-center">
-      {isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 flex-1">
-          <SidebarMenuButton onClick={handleBackClick}>
-            <ArrowLeftIcon />
-            <span>
-              <T>Back</T>
-            </span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      ) : (
-        <>
-          <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={gt`Settings`}
-            onClick={handleSettingsClick}
-          />
-          {pullRequestsSupported ? (
+    <ScrollArea
+      ref={attachUtilityScrollViewport}
+      radius="none"
+      focusRing={false}
+      hideScrollbars
+      scrollFade
+      className="h-auto w-full min-w-0"
+    >
+      <SidebarMenu className="flex-row items-center">
+        {isOnUtilityPage ? (
+          <SidebarMenuItem className="min-w-0 flex-1">
+            <SidebarMenuButton onClick={handleBackClick}>
+              <ArrowLeftIcon />
+              <span>
+                <T>Back</T>
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ) : (
+          <>
             <SidebarUtilityItem
-              icon={<PullRequestGlyph.pullRequest />}
-              label={gt`Pull requests`}
-              onClick={handlePullRequestsClick}
+              icon={<SettingsIcon />}
+              label={gt`Settings`}
+              onClick={handleSettingsClick}
             />
-          ) : null}
-          {issuesSupported ? (
-            <SidebarUtilityItem
-              icon={<IssueGlyph.issue />}
-              label={gt({ context: "sidebar link to the list of issues" })`Issues`}
-              onClick={handleIssuesClick}
-            />
-          ) : null}
-          <SidebarUtilityItem
-            icon={<ChartNoAxesColumnIcon />}
-            label={gt`Usage`}
-            onClick={handleUsageClick}
-          />
-          {companionPortalUrl ? (
-            <SidebarUtilityItem
-              icon={<LayoutGridIcon />}
-              label={gt`节点与状态`}
-              onClick={handleWorkbenchClick}
-            />
-          ) : null}
-          <SidebarUtilityItem
-            icon={resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
-            label={
-              resolvedTheme === "dark"
-                ? gt`Switch to light appearance`
-                : gt`Switch to dark appearance`
-            }
-            onClick={() => setAppearanceMode(resolvedTheme === "dark" ? "light" : "dark")}
-            testId="sidebar-theme-toggle"
-          />
-          <SidebarUtilityItem
-            icon={
-              <RotateCwIcon
-                className={cn(restartingProviders && "animate-spin")}
-                aria-hidden="true"
+            {pullRequestsSupported ? (
+              <SidebarUtilityItem
+                icon={<PullRequestGlyph.pullRequest />}
+                label={gt`Pull requests`}
+                onClick={handlePullRequestsClick}
               />
-            }
-            label={
-              restartingProviders
-                ? gt`Reloading model services…`
-                : gt`Restart model services & reload config`
-            }
-            disabled={restartingProviders}
-            onClick={handleRestartProvidersClick}
-            testId="sidebar-restart-providers"
-          />
-        </>
-      )}
-      <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
-    </SidebarMenu>
+            ) : null}
+            {issuesSupported ? (
+              <SidebarUtilityItem
+                icon={<IssueGlyph.issue />}
+                label={gt({ context: "sidebar link to the list of issues" })`Issues`}
+                onClick={handleIssuesClick}
+              />
+            ) : null}
+            <SidebarUtilityItem
+              icon={<ChartNoAxesColumnIcon />}
+              label={gt`Usage`}
+              onClick={handleUsageClick}
+            />
+            {companionPortalUrl ? (
+              <SidebarUtilityItem
+                icon={<LayoutGridIcon />}
+                label={gt`节点与状态`}
+                onClick={handleWorkbenchClick}
+              />
+            ) : null}
+            <SidebarUtilityItem
+              icon={resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
+              label={
+                resolvedTheme === "dark"
+                  ? gt`Switch to light appearance`
+                  : gt`Switch to dark appearance`
+              }
+              onClick={() => setAppearanceMode(resolvedTheme === "dark" ? "light" : "dark")}
+              testId="sidebar-theme-toggle"
+            />
+            <SidebarUtilityItem
+              icon={
+                <RotateCwIcon
+                  className={cn(restartingProviders && "animate-spin")}
+                  aria-hidden="true"
+                />
+              }
+              label={
+                restartingProviders
+                  ? gt`Reloading model services…`
+                  : gt`Restart model services & reload config`
+              }
+              disabled={restartingProviders}
+              onClick={handleRestartProvidersClick}
+              testId="sidebar-restart-providers"
+            />
+          </>
+        )}
+        <SidebarThreadUndoNotice />
+        <SidebarUpdatePill />
+      </SidebarMenu>
+    </ScrollArea>
   );
 });
+
+function attachUtilityScrollViewport(root: HTMLDivElement | null) {
+  const viewport = root?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  if (!viewport) return;
+
+  const handleWheel = (event: WheelEvent) => {
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    if (viewport.scrollWidth <= viewport.clientWidth) return;
+    let delta = event.deltaY;
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) delta *= 16;
+    if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) delta *= viewport.clientWidth;
+
+    const previousScrollLeft = viewport.scrollLeft;
+    viewport.scrollLeft += delta;
+    if (viewport.scrollLeft === previousScrollLeft) return;
+    event.preventDefault();
+  };
+
+  viewport.addEventListener("wheel", handleWheel, { passive: false });
+  return () => {
+    viewport.removeEventListener("wheel", handleWheel);
+  };
+}
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (

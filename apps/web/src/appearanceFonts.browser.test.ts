@@ -141,4 +141,27 @@ describe("applyAppearanceFontVariables", () => {
       else root.dataset.os = prevOs;
     }
   });
+
+  it("calibrates fluid root font-size at 90% of prior OS baseline", async () => {
+    const { page } = await import("vite-plus/test/browser");
+    await page.viewport(1440, 900);
+    const root = document.documentElement;
+    const prevStyle = root.getAttribute("style");
+    const prevOs = root.dataset.os;
+    try {
+      root.style.removeProperty("font-size");
+      root.dataset.os = "mac";
+      const macRootSize = Number.parseFloat(getComputedStyle(root).fontSize);
+      expect(macRootSize).toBeCloseTo(15.85, 1);
+
+      root.dataset.os = "windows";
+      const windowsRootSize = Number.parseFloat(getComputedStyle(root).fontSize);
+      expect(windowsRootSize).toBeCloseTo(17.93, 1);
+    } finally {
+      if (prevStyle === null) root.removeAttribute("style");
+      else root.setAttribute("style", prevStyle);
+      if (prevOs === undefined) delete root.dataset.os;
+      else root.dataset.os = prevOs;
+    }
+  });
 });

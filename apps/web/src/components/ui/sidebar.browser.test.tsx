@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -17,7 +18,7 @@ function CollapseFromInside() {
 
 function Harness(props: { readonly onResize?: (width: number) => void }) {
   return (
-    <SidebarProvider defaultOpen>
+    <SidebarProvider defaultOpen style={{ "--sidebar-width": "256px" } as CSSProperties}>
       <Sidebar
         collapsible="offcanvas"
         resizable={{

@@ -1776,15 +1776,15 @@ body {
   }
 }
 
-/* Fluid root font-size calibrated per OS platform:
-   - macOS & other platforms (~110% baseline): 15.5px floor, ~17.6px at 1440px, up to 22px on 2K/4K.
-   - Windows (~125% baseline): 17.5px floor, ~19.9px at 1440px, up to 25px on 2K/4K. */
+/* Fluid root font-size calibrated per OS platform (~90% of prior baseline):
+   - macOS & other platforms (~100% baseline): 13.95px floor, ~15.9px at 1440px, up to 19.8px on 2K/4K.
+   - Windows (~112.5% baseline): 15.75px floor, ~17.9px at 1440px, up to 22.5px on 2K/4K. */
 html {
-  font-size: clamp(15.5px, calc(13.8px + 0.265vw), 22px);
+  font-size: clamp(13.95px, calc(12.42px + 0.2385vw), 19.8px);
 }
 
 html[data-os="windows"] {
-  font-size: clamp(17.5px, calc(15.6px + 0.3vw), 25px);
+  font-size: clamp(15.75px, calc(14.04px + 0.27vw), 22.5px);
 }
 
 html,
