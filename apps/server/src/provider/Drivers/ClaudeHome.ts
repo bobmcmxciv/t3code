@@ -9,6 +9,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
+import { defaultCcSwitchDbPath, resolveCcSwitchProviderLaunchEnv } from "../CcSwitchProviders.ts";
 import { readClaudeSettingsEnv } from "./ClaudeSkills.ts";
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
@@ -68,7 +69,9 @@ const CLAUDE_HOST_SESSION_VARIABLES = [
  * Claude Code reads its entrypoint from the process env, not its settings `env`, so T3 Code applies that override itself.
  */
 export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnvironment")(function* (
-  config: Pick<ClaudeSettings, "homePath" | "enabled">,
+  config: Pick<ClaudeSettings, "homePath" | "enabled"> & {
+    readonly ccSwitchProviderId?: string | undefined;
+  },
   instanceEnvironment: ProviderInstanceEnvironment | undefined,
   hostEnvironment: NodeJS.ProcessEnv,
 ) {
@@ -80,6 +83,18 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
   // The desktop runs the server as Node through Electron. Commands Claude runs inherit its env, so
   // an Electron app they start (T3 Code itself, VS Code) would run as Node and exit.
   delete baseEnvironment.ELECTRON_RUN_AS_NODE;
+
+  // Apply optional cc-switch provider env read-only per instance before explicit instance overrides.
+  const ccSwitchProviderId = config.ccSwitchProviderId?.trim() ?? "";
+  if (config.enabled && ccSwitchProviderId.length > 0) {
+    const home = yield* HostProcess.HomeDirectory;
+    const ccSwitchEnv = resolveCcSwitchProviderLaunchEnv(
+      ccSwitchProviderId,
+      defaultCcSwitchDbPath(home),
+    );
+    Object.assign(baseEnvironment, ccSwitchEnv);
+  }
+
   const environment = yield* mergeProviderInstanceEnvironment(instanceEnvironment, baseEnvironment);
   // A turned-off Claude never runs, so its settings stay unread.
   if (!config.enabled) return environment;
@@ -164,12 +179,16 @@ export const makeClaudeContinuationGroupKey = Effect.fn("makeClaudeContinuationG
 
 export const makeClaudeCapabilitiesCacheKey = Effect.fn("makeClaudeCapabilitiesCacheKey")(
   function* (
-    config: Pick<ClaudeSettings, "binaryPath" | "homePath">,
+    config: Pick<ClaudeSettings, "binaryPath" | "homePath"> & {
+      readonly ccSwitchProviderId?: string | undefined;
+    },
     cwd?: string,
     environment?: NodeJS.ProcessEnv,
   ): Effect.fn.Return<string, never, Path.Path> {
     const resolvedHomePath = yield* resolveClaudeHomePath(config, environment);
-    return `${config.binaryPath}\0${resolvedHomePath}\0${cwd ?? ""}`;
+    const ccSwitchProviderId = config.ccSwitchProviderId?.trim() ?? "";
+    const baseKey = `${config.binaryPath}\0${resolvedHomePath}\0${cwd ?? ""}`;
+    return ccSwitchProviderId.length > 0 ? `${baseKey}\0cc-switch:${ccSwitchProviderId}` : baseKey;
   },
 );
 

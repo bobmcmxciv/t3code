@@ -1027,4 +1027,123 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
   });
+
+  describe("uploadFile", () => {
+    it.effect("uploads binary bytes round-trip and supports chunked appends", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+
+        const part1 = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x10]);
+        const part2 = Uint8Array.from([0x20, 0x30, 0x00, 0x7f, 0xfe]);
+
+        const first = yield* workspaceFileSystem.uploadFile({
+          cwd,
+          relativePath: "assets/nested/sample.bin",
+          contentBase64: Buffer.from(part1).toString("base64"),
+          overwrite: false,
+          append: false,
+        });
+        expect(first).toEqual({
+          relativePath: "assets/nested/sample.bin",
+          byteLength: part1.byteLength,
+        });
+
+        const second = yield* workspaceFileSystem.uploadFile({
+          cwd,
+          relativePath: "assets/nested/sample.bin",
+          contentBase64: Buffer.from(part2).toString("base64"),
+          append: true,
+        });
+        expect(second).toEqual({
+          relativePath: "assets/nested/sample.bin",
+          byteLength: part1.byteLength + part2.byteLength,
+        });
+
+        const diskBytes = yield* fileSystem.readFile(path.join(cwd, "assets/nested/sample.bin"));
+        expect(Array.from(diskBytes)).toEqual([...part1, ...part2]);
+      }),
+    );
+
+    it.effect("refuses overwriting existing file when overwrite is false, allows when true", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "existing.txt", "original");
+
+        const conflict = yield* workspaceFileSystem
+          .uploadFile({
+            cwd,
+            relativePath: "existing.txt",
+            contentBase64: Buffer.from("updated").toString("base64"),
+            overwrite: false,
+          })
+          .pipe(Effect.flip);
+        expect(conflict).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+        expect(yield* fileSystem.readFileString(path.join(cwd, "existing.txt"))).toBe("original");
+
+        const replaced = yield* workspaceFileSystem.uploadFile({
+          cwd,
+          relativePath: "existing.txt",
+          contentBase64: Buffer.from("updated").toString("base64"),
+          overwrite: true,
+        });
+        expect(replaced.byteLength).toBe(7);
+        expect(yield* fileSystem.readFileString(path.join(cwd, "existing.txt"))).toBe("updated");
+      }),
+    );
+
+    it.effect(
+      "rejects path traversal, .git targets, unknown workspaces, and malformed base64",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, ".git/config", "[core]\n");
+
+          const escapeErr = yield* workspaceFileSystem
+            .uploadFile({
+              cwd,
+              relativePath: "../escape.bin",
+              contentBase64: Buffer.from("x").toString("base64"),
+            })
+            .pipe(Effect.flip);
+          expect(escapeErr).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+
+          const gitErr = yield* workspaceFileSystem
+            .uploadFile({
+              cwd,
+              relativePath: ".git/hooks/pre-commit",
+              contentBase64: Buffer.from("x").toString("base64"),
+            })
+            .pipe(Effect.flip);
+          expect(gitErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+
+          const badB64Err = yield* workspaceFileSystem
+            .uploadFile({
+              cwd,
+              relativePath: "bad.bin",
+              contentBase64: "%%%not-valid-base64%%%",
+            })
+            .pipe(Effect.flip);
+          expect(badB64Err).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+          expect(yield* fileSystem.exists(path.join(cwd, "bad.bin"))).toBe(false);
+
+          const unknownErr = yield* workspaceFileSystem
+            .uploadFile({
+              cwd: path.join(cwd, `${UNKNOWN_WORKSPACE_PREFIX}dir`),
+              relativePath: "a.bin",
+              contentBase64: Buffer.from("x").toString("base64"),
+            })
+            .pipe(Effect.flip);
+          expect(unknownErr).toBeInstanceOf(KnownWorkspaces.UnknownWorkspaceError);
+        }),
+    );
+  });
 });

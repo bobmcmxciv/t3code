@@ -13,7 +13,7 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, Loader2Icon, UploadIcon } from "lucide-react";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -48,6 +48,7 @@ import { buildFileTreePathUpdates, shouldRebuildFileTree } from "./fileTreePathR
 import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { useFileDownload } from "./useFileDownload";
+import { useFileUpload } from "./useFileUpload";
 import { useProjectPathSearch } from "~/state/queries";
 import { isMacPlatform } from "~/lib/utils";
 import { type PreviewAction, subscribePreviewAction } from "../preview/previewActionBus";
@@ -191,6 +192,9 @@ export default function FileBrowserPanel({
   const composerRef = useComposerHandleContext();
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadTargetDirRef = useRef<string | null>(null);
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
   const {
     entries: directoryEntries,
     load,
@@ -201,6 +205,18 @@ export default function FileBrowserPanel({
     isPending,
     loadingDirectories,
   } = useDirectoryEntries(environmentId, cwd);
+  const { canUpload, isUploading, uploadFiles } = useFileUpload(hostFolder ? null : environmentId, {
+    onUploaded: () => {
+      void refresh();
+    },
+  });
+  const openUploadPicker = (targetDirectory: string | null) => {
+    uploadTargetDirRef.current = targetDirectory;
+    if (uploadInputRef.current) {
+      uploadInputRef.current.value = "";
+      uploadInputRef.current.click();
+    }
+  };
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
   const pathSearch = useProjectPathSearch(
@@ -264,6 +280,9 @@ export default function FileBrowserPanel({
             ...(downloadFile && item.kind !== "directory"
               ? [{ id: "download", label: gt({ context: "verb, saves a file" })`Download` }]
               : []),
+            ...(canUpload && item.kind === "directory"
+              ? [{ id: "upload-here", label: gt`Upload files here…` }]
+              : []),
             { id: "copy-path", label: gt`Copy path` },
             { id: "copy-mention", label: gt`Copy mention` },
             { id: "add-to-chat", label: gt`Add to chat` },
@@ -285,6 +304,10 @@ export default function FileBrowserPanel({
         }
         if (clicked === "download") {
           downloadFile?.(cwd, relativePath);
+          return;
+        }
+        if (clicked === "upload-here") {
+          openUploadPicker(relativePath);
           return;
         }
         if (clicked === "copy-path" || clicked === "copy-mention") {
@@ -637,9 +660,28 @@ export default function FileBrowserPanel({
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col bg-background"
+      className={`flex min-h-0 flex-1 flex-col bg-background ${isFileDragOver ? "ring-1 ring-inset ring-primary/60" : ""}`}
       data-file-browser-panel={`${environmentId}:${cwd}`}
       data-panel-find-responder={answersPanelFind ? "" : undefined}
+      onDragOver={(event) => {
+        if (!canUpload || !uploadFiles) return;
+        if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        if (!isFileDragOver) setIsFileDragOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setIsFileDragOver(false);
+        }
+      }}
+      onDrop={(event) => {
+        if (!canUpload || !uploadFiles) return;
+        if (event.dataTransfer.files.length === 0) return;
+        event.preventDefault();
+        setIsFileDragOver(false);
+        void uploadFiles(cwd, event.dataTransfer.files, null);
+      }}
       // Capture runs before the tree's shadow-internal row handler opens the menu.
       onContextMenuCapture={(event) => {
         contextMenuPointerRef.current = {
@@ -668,6 +710,18 @@ export default function FileBrowserPanel({
         className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2 in-data-[preview-panel-mode=inline]:mb-1 in-data-[preview-panel-mode=inline]:h-9 in-data-[preview-panel-mode=inline]:min-h-9 in-data-[preview-panel-mode=inline]:border-b-transparent"
         data-surface-subheader
       >
+        <input
+          ref={uploadInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(event) => {
+            const files = event.currentTarget.files;
+            if (files && files.length > 0 && uploadFiles) {
+              void uploadFiles(cwd, files, uploadTargetDirRef.current);
+            }
+          }}
+        />
         <RefreshFilesButton isPending={isPending} onRefresh={handleRefresh} />
         <FileSearchField
           ref={searchInputRef}
@@ -677,6 +731,27 @@ export default function FileBrowserPanel({
           onValueChange={handleSearchValueChange}
           onClose={closeSearch}
         />
+        {canUpload ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                disabled={isUploading}
+                aria-label={isUploading ? gt`Uploading files…` : gt`Upload files to workspace`}
+                onClick={() => openUploadPicker(null)}
+              />
+            }
+            label={isUploading ? gt`Uploading…` : gt`Upload files`}
+          >
+            {isUploading ? (
+              <Loader2Icon className="size-3.5 animate-spin" />
+            ) : (
+              <UploadIcon className="size-3.5" />
+            )}
+          </SharedTooltipTrigger>
+        ) : null}
         {directoryPaths.length > 0 && !hostFolder ? (
           <SharedTooltipTrigger
             render={

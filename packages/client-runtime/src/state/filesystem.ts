@@ -290,5 +290,9 @@ export function createFilesystemEnvironmentAtoms<R, E>(
       label: "environment-data:workspace:approve-layout-commands",
       tag: WS_METHODS.workspaceApproveLayoutCommands,
     }),
+    uploadFile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:workspace:upload-file",
+      tag: WS_METHODS.projectsUploadFile,
+    }),
   };
 }

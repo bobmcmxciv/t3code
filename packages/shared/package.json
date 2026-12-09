@@ -15,6 +15,10 @@
       "types": "./src/companionVoice.ts",
       "import": "./src/companionVoice.ts"
     },
+    "./threadExport": {
+      "types": "./src/threadExport.ts",
+      "import": "./src/threadExport.ts"
+    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"

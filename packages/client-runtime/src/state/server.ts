@@ -1699,6 +1699,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetProviderRuntimeModeLimits,
       staleTimeMs: 5_000,
     }),
+    ccSwitchProviders: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:cc-switch-providers",
+      tag: WS_METHODS.serverListCcSwitchProviders,
+      staleTimeMs: 15_000,
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,

@@ -62,6 +62,7 @@ import {
   reconcileRowsDraft,
   seedRowsDraft,
 } from "./ProviderSettingsForm";
+import { CcSwitchProviderRow } from "./CcSwitchProviderRow";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
@@ -1520,6 +1521,14 @@ export function ProviderInstanceCard({
           aria-disabled={readOnly || undefined}
           className={readOnly ? "opacity-50 select-none" : undefined}
         >
+          {instance.driver === "claudeAgent" && environmentId ? (
+            <CcSwitchProviderRow
+              environmentId={environmentId}
+              config={instance.config}
+              onChange={updateConfig}
+              disabled={readOnly}
+            />
+          ) : null}
           {runtimeFields}
         </SettingsSection>
       ) : null}

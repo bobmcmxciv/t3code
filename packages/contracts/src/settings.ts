@@ -827,6 +827,68 @@ const InstanceIdleCompaction = Schema.Literals(
   INSTANCE_IDLE_COMPACTION_MODES.map((mode) => mode.value),
 );
 
+export const MIN_SESSION_RELAY_THRESHOLD_PERCENT = 50;
+export const MAX_SESSION_RELAY_THRESHOLD_PERCENT = 98;
+const DEFAULT_SESSION_RELAY_THRESHOLD_PERCENT = 85;
+export const MIN_SESSION_RELAY_MAX_WAIT_MINUTES = 1;
+export const MAX_SESSION_RELAY_MAX_WAIT_MINUTES = 30;
+const DEFAULT_SESSION_RELAY_MAX_WAIT_MINUTES = 5;
+const DEFAULT_SESSION_RELAY_HANDOFF_FILE = ".t3-handoff.md";
+
+const SessionRelayThresholdPercent = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_SESSION_RELAY_THRESHOLD_PERCENT,
+    maximum: MAX_SESSION_RELAY_THRESHOLD_PERCENT,
+  }),
+);
+const SessionRelayThresholdTokens = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 50_000, maximum: 2_000_000 })),
+);
+const SessionRelayHandoffFileName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(120),
+  Schema.isPattern(/^[A-Za-z0-9._-]+$/),
+);
+const SessionRelayMaxWaitMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_SESSION_RELAY_MAX_WAIT_MINUTES,
+    maximum: MAX_SESSION_RELAY_MAX_WAIT_MINUTES,
+  }),
+);
+
+export const SessionRelaySettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  thresholdPercent: SessionRelayThresholdPercent.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SESSION_RELAY_THRESHOLD_PERCENT)),
+  ),
+  thresholdTokens: SessionRelayThresholdTokens.pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  relayAfterCompaction: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  handoffFileName: SessionRelayHandoffFileName.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SESSION_RELAY_HANDOFF_FILE)),
+  ),
+  maxWaitMinutes: SessionRelayMaxWaitMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SESSION_RELAY_MAX_WAIT_MINUTES)),
+  ),
+  archiveSource: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+});
+export type SessionRelaySettings = typeof SessionRelaySettings.Type;
+
+export const DEFAULT_SESSION_RELAY_SETTINGS: SessionRelaySettings = Schema.decodeSync(
+  SessionRelaySettings,
+)({});
+
+export const SessionRelaySettingsPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  thresholdPercent: Schema.optionalKey(SessionRelayThresholdPercent),
+  thresholdTokens: Schema.optionalKey(SessionRelayThresholdTokens),
+  relayAfterCompaction: Schema.optionalKey(Schema.Boolean),
+  handoffFileName: Schema.optionalKey(SessionRelayHandoffFileName),
+  maxWaitMinutes: Schema.optionalKey(SessionRelayMaxWaitMinutes),
+  archiveSource: Schema.optionalKey(Schema.Boolean),
+});
+export type SessionRelaySettingsPatch = typeof SessionRelaySettingsPatch.Type;
+
 export const ClaudeSettings = makeProviderSettingsSchema(
   {
     enabled: Schema.Boolean.pipe(
@@ -889,6 +951,15 @@ export const ClaudeSettings = makeProviderSettingsSchema(
           options: INSTANCE_IDLE_COMPACTION_MODES,
           clearWhenEmpty: "omit",
         },
+      }),
+    ),
+    ccSwitchProviderId: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "cc-switch provider",
+        description:
+          "Optional provider profile from ~/.cc-switch/cc-switch.db applied only to this Claude instance.",
+        providerSettingsForm: { hidden: true, clearWhenEmpty: "omit" },
       }),
     ),
   },
@@ -1542,6 +1613,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
+  sessionRelay: SessionRelaySettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SESSION_RELAY_SETTINGS)),
+  ),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozePresets: SnoozePresetSettings.pipe(
@@ -2007,6 +2081,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
+  sessionRelay: Schema.optionalKey(SessionRelaySettingsPatch),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),

@@ -24,6 +24,7 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "export"
   | "move-workspace"
   | "continue-elsewhere"
   | "copy"
@@ -142,6 +143,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "project-settings",
     "mark-unread",
     "share-guest",
+    "export",
     "copy",
     "copy-path",
     "copy-branch",
@@ -345,6 +347,7 @@ export function buildThreadActionMenuItems(
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
       ],
     },
+    { id: "export", label: resolve(msg("Export thread…")), icon: "download" },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
     {
       id: "archive",

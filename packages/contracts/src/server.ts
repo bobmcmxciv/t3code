@@ -1174,3 +1174,18 @@ export class ServerSelfUpdateError extends Schema.TaggedError<ServerSelfUpdateEr
     return `Server update failed: ${this.reason}`;
   }
 }
+
+export const CcSwitchProviderSummary = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  category: Schema.NullOr(TrimmedNonEmptyString),
+  websiteUrl: Schema.NullOr(TrimmedNonEmptyString),
+  isCurrent: Schema.Boolean,
+});
+export type CcSwitchProviderSummary = typeof CcSwitchProviderSummary.Type;
+
+export const ServerListCcSwitchProvidersResult = Schema.Struct({
+  available: Schema.Boolean,
+  providers: Schema.Array(CcSwitchProviderSummary),
+});
+export type ServerListCcSwitchProvidersResult = typeof ServerListCcSwitchProvidersResult.Type;

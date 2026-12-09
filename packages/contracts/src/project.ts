@@ -566,6 +566,24 @@ export const ProjectWriteFileResult = Schema.Struct({
 });
 export type ProjectWriteFileResult = typeof ProjectWriteFileResult.Type;
 
+export const PROJECT_UPLOAD_FILE_MAX_BYTES = 50 * 1024 * 1024;
+export const PROJECT_UPLOAD_CHUNK_MAX_BYTES = 8 * 1024 * 1024;
+
+export const ProjectUploadFileInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_FILE_PATH_MAX_LENGTH)),
+  contentBase64: Schema.String,
+  overwrite: Schema.optional(Schema.Boolean),
+  append: Schema.optional(Schema.Boolean),
+});
+export type ProjectUploadFileInput = typeof ProjectUploadFileInput.Type;
+
+export const ProjectUploadFileResult = Schema.Struct({
+  relativePath: Schema.NonEmptyString,
+  byteLength: NonNegativeInt,
+});
+export type ProjectUploadFileResult = typeof ProjectUploadFileResult.Type;
+
 export const ProjectEnsureScratchResult = Schema.Struct({
   projectId: ProjectId,
 });

@@ -2,14 +2,18 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
-import type {
-  FilesystemEntryMetadata,
-  FilesystemGetMetadataInput,
-  FilesystemGetMetadataResult,
-  ProjectReadFileInput,
-  ProjectReadFileResult,
-  ProjectWriteFileInput,
-  ProjectWriteFileResult,
+import {
+  PROJECT_UPLOAD_CHUNK_MAX_BYTES,
+  PROJECT_UPLOAD_FILE_MAX_BYTES,
+  type FilesystemEntryMetadata,
+  type FilesystemGetMetadataInput,
+  type FilesystemGetMetadataResult,
+  type ProjectReadFileInput,
+  type ProjectReadFileResult,
+  type ProjectUploadFileInput,
+  type ProjectUploadFileResult,
+  type ProjectWriteFileInput,
+  type ProjectWriteFileResult,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -138,6 +142,15 @@ export class WorkspaceFileSystem extends Context.Service<
       input: ProjectWriteFileInput,
     ) => Effect.Effect<
       ProjectWriteFileResult,
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
+    >;
+    /** Uploads binary/arbitrary bytes inside a known workspace only. */
+    readonly uploadFile: (
+      input: ProjectUploadFileInput,
+    ) => Effect.Effect<
+      ProjectUploadFileResult,
       | WorkspaceFileSystemError
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
@@ -661,7 +674,153 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath };
   });
 
-  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
+  const uploadFile: WorkspaceFileSystem["Service"]["uploadFile"] = Effect.fn(
+    "WorkspaceFileSystem.uploadFile",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    const target = yield* resolveWriteTarget({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      contents: "",
+    });
+    const realTargetPath = target.realTargetPath;
+
+    const normalizedBase64 = input.contentBase64.replace(/\s+/g, "");
+    if (
+      normalizedBase64.length > 0 &&
+      (normalizedBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalizedBase64))
+    ) {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+        operationPath: realTargetPath,
+        operation: "write-file",
+        cause: new Error("Invalid base64 payload for workspace file upload."),
+      });
+    }
+
+    const chunkBytes = Buffer.from(normalizedBase64, "base64");
+    if (chunkBytes.byteLength > PROJECT_UPLOAD_CHUNK_MAX_BYTES) {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+        operationPath: realTargetPath,
+        operation: "write-file",
+        cause: new Error(`Upload chunk exceeds ${PROJECT_UPLOAD_CHUNK_MAX_BYTES} byte limit.`),
+      });
+    }
+
+    const existingStat = yield* Effect.tryPromise({
+      try: () => NodeFSP.lstat(realTargetPath),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+
+    if (existingStat !== null && !existingStat.isFile()) {
+      return yield* new WorkspacePathNotFileError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+      });
+    }
+
+    const append = input.append === true;
+    const overwrite = input.overwrite !== false;
+
+    if (append) {
+      if (existingStat === null) {
+        return yield* new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: realTargetPath,
+          operationPath: realTargetPath,
+          operation: "write-file",
+          cause: new Error("Cannot append to a workspace file that does not exist."),
+        });
+      }
+      const nextTotalBytes = existingStat.size + chunkBytes.byteLength;
+      if (nextTotalBytes > PROJECT_UPLOAD_FILE_MAX_BYTES) {
+        return yield* new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: realTargetPath,
+          operationPath: realTargetPath,
+          operation: "write-file",
+          cause: new Error(`Uploaded file exceeds ${PROJECT_UPLOAD_FILE_MAX_BYTES} byte limit.`),
+        });
+      }
+      yield* Effect.tryPromise({
+        try: () =>
+          NodeFSP.writeFile(realTargetPath, chunkBytes, {
+            flag:
+              NodeFS.constants.O_WRONLY |
+              NodeFS.constants.O_APPEND |
+              (NodeFS.constants.O_NOFOLLOW ?? 0),
+          }),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+            operationPath: realTargetPath,
+            operation: "write-file",
+            cause,
+          }),
+      });
+      return { relativePath: target.relativePath, byteLength: nextTotalBytes };
+    }
+
+    if (existingStat !== null && !overwrite) {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+        operationPath: realTargetPath,
+        operation: "write-file",
+        cause: new Error(`Workspace file already exists: ${target.relativePath}`),
+      });
+    }
+
+    yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+            operationPath: path.dirname(realTargetPath),
+            operation: "make-directory",
+            cause,
+          }),
+      ),
+    );
+    yield* Effect.tryPromise({
+      try: () =>
+        NodeFSP.writeFile(realTargetPath, chunkBytes, {
+          flag:
+            NodeFS.constants.O_WRONLY |
+            NodeFS.constants.O_CREAT |
+            NodeFS.constants.O_TRUNC |
+            (NodeFS.constants.O_NOFOLLOW ?? 0),
+        }),
+      catch: (cause) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: realTargetPath,
+          operationPath: realTargetPath,
+          operation: "write-file",
+          cause,
+        }),
+    });
+    if (existingStat === null) {
+      yield* workspaceEntries.refresh(input.cwd);
+    }
+    return { relativePath: target.relativePath, byteLength: chunkBytes.byteLength };
+  });
+
+  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile, uploadFile });
 });
 
 export const layer = Layer.effect(WorkspaceFileSystem, make);

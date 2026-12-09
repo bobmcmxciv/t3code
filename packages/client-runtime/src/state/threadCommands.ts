@@ -77,6 +77,14 @@ import {
 import { connectionProjectionPhase } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { HttpClient } from "effect/http";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
+import * as ManagedRelay from "../relay/managedRelay.ts";
+import { request } from "../rpc/client.ts";
+import { fetchEnvironmentBoundedThreadSnapshot } from "./boundedThreadSnapshotHttp.ts";
+import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import { mergeOlderHistoryIntoProjection } from "./threadHistoryMerge.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 
 export type LoadEarlierThreadHistoryInput = {
@@ -166,6 +174,68 @@ export function createThreadEnvironmentAtoms<R, E>(
             ...(input.gapSeamItemId === undefined ? {} : { gapSeamItemId: input.gapSeamItemId }),
           },
     );
+  });
+
+  const exportFullProjection = Effect.fn("ThreadCommands.exportFullProjection")(function* (input: {
+    readonly threadId: ThreadId;
+  }) {
+    const MAX_EXPORT_PAGES = 200;
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const preparedOption = yield* SubscriptionRef.get(supervisor.prepared);
+    const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
+    const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+    const remoteAuthorization = yield* Effect.serviceOption(
+      RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+    );
+
+    if (Option.isSome(preparedOption) && Option.isSome(httpClient)) {
+      const httpSnapshot = yield* fetchEnvironmentBoundedThreadSnapshot({
+        prepared: preparedOption.value,
+        threadId: input.threadId,
+        signer,
+        remoteAuthorization,
+        timeoutMs: 15_000,
+      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.option);
+
+      if (Option.isSome(httpSnapshot)) {
+        let projection = httpSnapshot.value.projection;
+        let cursor = httpSnapshot.value.historyCursor ?? null;
+        let hasMore = httpSnapshot.value.hasMoreHistory ?? false;
+        let pagesLoaded = 1;
+
+        while (hasMore && cursor !== null && pagesLoaded < MAX_EXPORT_PAGES) {
+          const page = yield* fetchEnvironmentThreadHistoryPage({
+            prepared: preparedOption.value,
+            threadId: input.threadId,
+            cursor,
+            signer,
+            remoteAuthorization,
+            timeoutMs: 15_000,
+          }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.option);
+          if (Option.isNone(page)) break;
+          projection = mergeOlderHistoryIntoProjection(projection, page.value.items);
+          const nextCursor = page.value.nextCursor ?? null;
+          hasMore = page.value.hasMoreHistory && nextCursor !== null && nextCursor !== cursor;
+          cursor = nextCursor;
+          pagesLoaded += 1;
+        }
+
+        return {
+          projection,
+          pagesLoaded,
+          truncated: hasMore && cursor !== null,
+        };
+      }
+    }
+
+    const projection = yield* request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, {
+      threadId: input.threadId,
+    });
+    return {
+      projection,
+      pagesLoaded: 1,
+      truncated: false,
+    };
   });
 
   // Runs whether or not the server accepted the interrupt, so a stale cached item still
@@ -540,6 +610,10 @@ export function createThreadEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           `history:${JSON.stringify([environmentId, input.threadId])}`,
       },
+    }),
+    exportFullProjection: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:export-full-projection",
+      execute: exportFullProjection,
     }),
     uploadFeedback: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:commands:thread:upload-feedback",
