@@ -796,7 +796,7 @@ function SidebarFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "flex flex-col gap-2 px-[var(--sidebar-content-inset)] pt-1 pb-[var(--sidebar-content-inset)]",
+        "flex min-w-0 flex-col gap-2 overflow-hidden px-[var(--sidebar-content-inset)] pt-1 pb-[var(--sidebar-content-inset)]",
         className,
       )}
       data-sidebar="footer"

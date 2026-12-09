@@ -39,6 +39,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "../ui/sidebar";
+import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
@@ -286,56 +287,88 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
 
   return (
-    <SidebarMenu className="flex-row items-center">
-      {isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 flex-1">
-          <SidebarMenuButton onClick={handleBackClick}>
-            <ArrowLeftIcon />
-            <span>
-              <T>Back</T>
-            </span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      ) : (
-        <>
-          <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={gt("Settings")}
-            onClick={handleSettingsClick}
-          />
-          {pullRequestsSupported ? (
+    <ScrollArea
+      ref={attachUtilityScrollViewport}
+      radius="none"
+      viewportTabIndex={-1}
+      hideScrollbars
+      scrollFade
+      className="h-auto w-full min-w-0"
+    >
+      <SidebarMenu className="flex-row items-center">
+        {isOnUtilityPage ? (
+          <SidebarMenuItem className="min-w-0 flex-1">
+            <SidebarMenuButton onClick={handleBackClick}>
+              <ArrowLeftIcon />
+              <span>
+                <T>Back</T>
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ) : (
+          <>
             <SidebarUtilityItem
-              icon={<PullRequestGlyph.pullRequest />}
-              label={gt("Pull requests")}
-              onClick={handlePullRequestsClick}
+              icon={<SettingsIcon />}
+              label={gt("Settings")}
+              onClick={handleSettingsClick}
             />
-          ) : null}
-          {issuesSupported ? (
+            {pullRequestsSupported ? (
+              <SidebarUtilityItem
+                icon={<PullRequestGlyph.pullRequest />}
+                label={gt("Pull requests")}
+                onClick={handlePullRequestsClick}
+              />
+            ) : null}
+            {issuesSupported ? (
+              <SidebarUtilityItem
+                icon={<IssueGlyph.issue />}
+                label={gt("Issues", { $context: "sidebar link to the list of issues" })}
+                onClick={handleIssuesClick}
+              />
+            ) : null}
             <SidebarUtilityItem
-              icon={<IssueGlyph.issue />}
-              label={gt("Issues", { $context: "sidebar link to the list of issues" })}
-              onClick={handleIssuesClick}
+              icon={<ChartNoAxesColumnIcon />}
+              label={gt("Usage")}
+              onClick={handleUsageClick}
             />
-          ) : null}
-          <SidebarUtilityItem
-            icon={<ChartNoAxesColumnIcon />}
-            label={gt("Usage")}
-            onClick={handleUsageClick}
-          />
-          {companionPortalUrl ? (
-            <SidebarUtilityItem
-              icon={<LayoutGridIcon />}
-              label={gt("工作台")}
-              onClick={handleWorkbenchClick}
-            />
-          ) : null}
-        </>
-      )}
-      <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
-    </SidebarMenu>
+            {companionPortalUrl ? (
+              <SidebarUtilityItem
+                icon={<LayoutGridIcon />}
+                label={gt("工作台")}
+                onClick={handleWorkbenchClick}
+              />
+            ) : null}
+          </>
+        )}
+        <SidebarThreadUndoNotice />
+        <SidebarUpdatePill />
+      </SidebarMenu>
+    </ScrollArea>
   );
 });
+
+function attachUtilityScrollViewport(root: HTMLDivElement | null) {
+  const viewport = root?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  if (!viewport) return;
+
+  const handleWheel = (event: WheelEvent) => {
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    if (viewport.scrollWidth <= viewport.clientWidth) return;
+    let delta = event.deltaY;
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) delta *= 16;
+    if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) delta *= viewport.clientWidth;
+
+    const previousScrollLeft = viewport.scrollLeft;
+    viewport.scrollLeft += delta;
+    if (viewport.scrollLeft === previousScrollLeft) return;
+    event.preventDefault();
+  };
+
+  viewport.addEventListener("wheel", handleWheel, { passive: false });
+  return () => {
+    viewport.removeEventListener("wheel", handleWheel);
+  };
+}
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
