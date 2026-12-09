@@ -661,41 +661,59 @@ function MinimalStatusIndicator(props: { kind: MinimalSidebarIndicatorKind; labe
   switch (props.kind) {
     case "working":
       visual = (
-        <CircleDashedIcon aria-hidden className="size-3.5 animate-spin text-info-foreground" />
+        <CircleDashedIcon
+          aria-hidden
+          className="size-3.5 animate-spin stroke-2 text-info-foreground"
+        />
       );
       break;
     case "waiting":
-      visual = <CircleDotDashedIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      visual = (
+        <CircleDotDashedIcon aria-hidden className="size-3.5 stroke-2 text-warning-foreground" />
+      );
       break;
     case "approval":
-      visual = <ShieldQuestionIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      visual = (
+        <ShieldQuestionIcon aria-hidden className="size-3.5 stroke-2 text-warning-foreground" />
+      );
       break;
     case "input":
-      visual = <MessageCircleQuestionIcon aria-hidden className="size-3.5 text-primary" />;
+      visual = <MessageCircleQuestionIcon aria-hidden className="size-3.5 stroke-2 text-primary" />;
       break;
     case "request":
-      visual = <UserRoundIcon aria-hidden className="size-3.5 text-guest-foreground" />;
+      visual = <UserRoundIcon aria-hidden className="size-3.5 stroke-2 text-guest-foreground" />;
       break;
     case "limited":
-      visual = <CircleAlertIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      visual = (
+        <CircleAlertIcon aria-hidden className="size-3.5 stroke-2 text-warning-foreground" />
+      );
       break;
     case "failed":
-      visual = <CircleAlertIcon aria-hidden className="size-3.5 text-error-foreground" />;
+      visual = <CircleAlertIcon aria-hidden className="size-3.5 stroke-2 text-error-foreground" />;
       break;
     case "woke":
-      visual = <AlarmClockIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      visual = <AlarmClockIcon aria-hidden className="size-3.5 stroke-2 text-warning-foreground" />;
       break;
     case "done":
-      visual = <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />;
+      visual = (
+        <CircleCheckIcon aria-hidden className="size-3.5 stroke-2 text-success-foreground" />
+      );
       break;
     case "unsettled":
-      visual = <span aria-hidden className="size-2 rounded-full bg-warning" />;
+      visual = (
+        <span
+          aria-hidden
+          className="size-2 rounded-full bg-warning ring-1 ring-warning-foreground/35"
+        />
+      );
       break;
     case "snoozed":
-      visual = <AlarmClockIcon aria-hidden className="size-3.5 text-info-foreground/75" />;
+      visual = <AlarmClockIcon aria-hidden className="size-3.5 stroke-2 text-info-foreground/85" />;
       break;
     case "settled":
-      visual = <CircleCheckIcon aria-hidden className="size-3.5 text-muted-foreground/35" />;
+      visual = (
+        <CircleCheckIcon aria-hidden className="size-3.5 stroke-2 text-muted-foreground/65" />
+      );
       break;
   }
   return (
@@ -704,9 +722,10 @@ function MinimalStatusIndicator(props: { kind: MinimalSidebarIndicatorKind; labe
       label={props.label}
       render={
         <span
+          data-keep-status-color
           data-minimal-status={props.kind}
           aria-label={props.label}
-          className="live-activity-focus inline-flex size-3.5 shrink-0 items-center justify-center"
+          className="inline-flex size-3.5 shrink-0 items-center justify-center"
         />
       }
     >
@@ -1206,7 +1225,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isCardVariant ? "rounded-xl" : "rounded-md",
     variantAction === "unsettle" &&
       !props.isActive &&
-      "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
+      "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*):not([data-keep-status-color]):not([data-keep-status-color]_*)]:text-secondary-label",
     props.isActive
       ? isCardVariant
         ? "border border-sidebar-border/85 bg-sidebar-row-active text-sidebar-foreground shadow-xs"
@@ -1899,6 +1918,26 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {minimalIndicator ? (
               <MinimalStatusIndicator kind={minimalIndicator} label={minimalIndicatorLabel} />
+            ) : null}
+            {isMinimal && !inFolder && props.project ? (
+              <SharedTooltipTrigger
+                side="right"
+                label={props.projectDisplayName ?? props.project.title}
+                render={
+                  <span
+                    data-keep-status-color
+                    data-minimal-project-icon
+                    className={cn(
+                      "inline-flex shrink-0 items-center transition-opacity",
+                      variantAction === "unsettle" &&
+                        !props.isActive &&
+                        "opacity-75 group-hover/sidebar-row:opacity-100",
+                    )}
+                  />
+                }
+              >
+                <ProjectFavicon project={props.project} className="size-3.5" />
+              </SharedTooltipTrigger>
             ) : null}
             {draftIndicator}
             {title}

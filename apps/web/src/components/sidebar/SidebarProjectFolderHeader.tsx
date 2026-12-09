@@ -4,7 +4,6 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
 import type { ContextMenuSource } from "@t3tools/contracts";
 import {
   ChevronDownIcon,
-  FolderIcon,
   MoreHorizontalIcon,
   PinIcon,
   PlusCircleIcon,
@@ -133,15 +132,11 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             : "h-8.5 border border-sidebar-border/60 border-l-3 bg-sidebar-control-surface px-2.5",
         )}
       >
-        {compact ? (
-          <FolderIcon aria-hidden className="size-4 shrink-0 text-sidebar-muted-foreground" />
-        ) : (
-          <ProjectFavicon
-            project={group}
-            fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
-            className="size-4 shrink-0"
-          />
-        )}
+        <ProjectFavicon
+          project={group}
+          fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+          className="size-4 shrink-0"
+        />
         {/* The name keeps its width; the machine label only takes what is left, and also pushes
             the count and chevron to the end. */}
         <span className="min-w-0 flex-1 truncate text-sm font-medium tracking-tight text-sidebar-foreground">
