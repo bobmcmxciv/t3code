@@ -148,7 +148,7 @@ describe("CcSwitchProviders", () => {
         },
         [{ name: "ANTHROPIC_MODEL", value: "claude-sonnet-4-6", sensitive: false }],
         {
-          PATH: process.env.PATH,
+          PATH: "/usr/bin",
         },
       ).pipe(
         Effect.provideService(HostProcess.HomeDirectory, homeDir),

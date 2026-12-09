@@ -276,7 +276,7 @@ export class UsageAggregator {
     }
   }
 
-  add(input: UsageRecord, sourcePath?: string): boolean {
+  add(input: UsageRecord, sourcePath?: string, recordCount = 1): boolean {
     if (!keepsUsageRecord(this.#options.modelFilter, input)) return false;
     const record = this.#mapModel(input);
     if (record.dedupeKey !== null) {
@@ -300,7 +300,7 @@ export class UsageAggregator {
       return false;
     }
     // Keyed usage is counted in finish(), once all its copies are merged.
-    if (record.dedupeKey === null) this.#accumulate(bucket, record);
+    if (record.dedupeKey === null) this.#accumulate(bucket, record, Math.max(1, recordCount));
     if (record.sessionId.length > 0) bucket.sessions.add(record.sessionId);
     return true;
   }
@@ -330,7 +330,7 @@ export class UsageAggregator {
     return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
   }
 
-  #accumulate(bucket: MutableBucket, record: UsageRecord): void {
+  #accumulate(bucket: MutableBucket, record: UsageRecord, recordCount = 1): void {
     const priced = priceUsage(this.#options.rates, record, this.#options.priceOverrides);
 
     const totals = bucket.totals;
@@ -361,16 +361,16 @@ export class UsageAggregator {
       record,
       this.#options.priceOverrides,
     );
-    bucket.records += 1;
+    bucket.records += recordCount;
     if (priced.costSource === "unpriced") {
-      bucket.unpricedRecords += 1;
+      bucket.unpricedRecords += recordCount;
       bucket.unpricedTokens +=
         record.totals.uncachedInputTokens +
         record.totals.cachedInputTokens +
         record.totals.cacheCreationTokens +
         record.totals.outputTokens;
     }
-    if (priced.costSource === "providerReported") bucket.providerReportedRecords += 1;
+    if (priced.costSource === "providerReported") bucket.providerReportedRecords += recordCount;
   }
 
   // Aliases use the target's rate. Only an unpriced target goes through the provider's own rate naming.

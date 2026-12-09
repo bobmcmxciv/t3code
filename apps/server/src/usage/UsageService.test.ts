@@ -4581,4 +4581,152 @@ describe("UsageService", () => {
       );
     }),
   );
+
+  it.effect(
+    "merges imported historical archives without pruning and deduplicates live records before excludeLiveBeforeMs",
+    () =>
+      Effect.gen(function* () {
+        const home = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-usage-imported-")),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => NodeFSP.rm(home, { recursive: true, force: true })),
+        );
+
+        const claudeDir = NodePath.join(home, ".claude", "projects", "proj-a");
+        yield* Effect.promise(() => NodeFSP.mkdir(claudeDir, { recursive: true }));
+        const preCutoffLine = `${JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-11-20T10:00:00Z",
+          requestId: "req_pre",
+          sessionId: "sess-pre",
+          message: {
+            id: "msg_pre",
+            model: "claude-opus-5-5",
+            usage: { input_tokens: 500, output_tokens: 100 },
+          },
+        })}\n`;
+        const postCutoffLine = `${JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-11-25T10:00:00Z",
+          requestId: "req_post",
+          sessionId: "sess-post",
+          message: {
+            id: "msg_post",
+            model: "claude-opus-5-5",
+            usage: { input_tokens: 700, output_tokens: 300 },
+          },
+        })}\n`;
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            NodePath.join(claudeDir, "session.jsonl"),
+            preCutoffLine + postCutoffLine,
+          ),
+        );
+
+        const archivePath = NodePath.join(home, "usage-imported-history.json");
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            archivePath,
+            JSON.stringify({
+              version: 1,
+              sourceId: "hapi-history-test",
+              excludeLiveBeforeMs: Date.parse("2026-11-22T23:59:59.999Z"),
+              distinctSessionsByProvider: { claude: 42, codex: 18 },
+              entries: [
+                {
+                  day: "2026-03-27",
+                  provider: "claude",
+                  model: "claude-opus-5-5",
+                  requests: 120,
+                  totals: {
+                    uncachedInputTokens: 1_000_000,
+                    cachedInputTokens: 9_000_000,
+                    cacheCreationTokens: 500_000,
+                    outputTokens: 50_000,
+                    reasoningTokens: 0,
+                  },
+                },
+                {
+                  day: "2026-10-15",
+                  provider: "codex",
+                  model: "gpt-6.1-sol",
+                  requests: 80,
+                  totals: {
+                    uncachedInputTokens: 2_000_000,
+                    cachedInputTokens: 8_000_000,
+                    cacheCreationTokens: 0,
+                    outputTokens: 100_000,
+                    reasoningTokens: 0,
+                  },
+                },
+              ],
+            }),
+          ),
+        );
+
+        const service = yield* UsageService.make.pipe(
+          Effect.provide(
+            layerService({
+              prefix: "imported-history",
+              home,
+              environment: { T3CODE_USAGE_IMPORTED_HISTORY_PATH: archivePath },
+              settings: grantUsageAccess(
+                withDefaultInstances(
+                  {
+                    usageHistoryRetentionDays: 92,
+                    providerInstances: {},
+                  },
+                  "claudeAgent",
+                ),
+              ),
+            }),
+          ),
+        );
+
+        const summary = yield* service.readSummary({
+          timeZone: "UTC",
+          sinceDay: UsageDay.make("2026-01-01"),
+          untilDay: UsageDay.make("2026-12-09"),
+        });
+
+        const total = summary.buckets.reduce(
+          (acc, bucket) =>
+            acc +
+            bucket.totals.uncachedInputTokens +
+            bucket.totals.cachedInputTokens +
+            bucket.totals.cacheCreationTokens +
+            bucket.totals.outputTokens,
+          0,
+        );
+        // Imported March (10,550,000) + Imported Oct (10,100,000) + Live Post-Cutoff (1,000); Pre-Cutoff (600) excluded!
+        assert.strictEqual(total, 20_651_000);
+        const marchBucket = summary.buckets.find((b) => b.day === "2026-03-27");
+        assert.isDefined(marchBucket);
+        assert.strictEqual(marchBucket?.records, 120);
+        assert.isUndefined(summary.buckets.find((b) => b.day === "2026-11-20"));
+        assert.isDefined(summary.buckets.find((b) => b.day === "2026-11-25"));
+
+        const importedClaudeSource = summary.sources.find(
+          (s) =>
+            s.fingerprint.volumeId === "imported:hapi-history-test" &&
+            s.fingerprint.provider === "claude",
+        );
+        assert.strictEqual(importedClaudeSource?.distinctSessions, 42);
+
+        // Multi-environment merge with identical imported archive must not double-count
+        const merged = mergeUsage(
+          [
+            { environmentId: EnvironmentId.make("env-a"), label: "A", summary },
+            {
+              environmentId: EnvironmentId.make("env-b"),
+              label: "B",
+              summary: structuredClone(summary),
+            },
+          ],
+          summary.contractVersion,
+        );
+        assert.strictEqual(merged.totalTokens, 20_651_000);
+      }),
+  );
 });

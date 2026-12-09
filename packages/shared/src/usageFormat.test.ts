@@ -220,6 +220,14 @@ describe("hourly usage formatting", () => {
     expect(window.untilTime).toBe("2026-08-11T12:37:00.000Z");
   });
 
+  it("maps days <= 0 to an all-time window starting 2026-01-01", () => {
+    const window = makeWindow(0, new Date("2026-12-09T12:00:00.000Z"), "day");
+
+    expect(window.resolution).toBe("day");
+    expect(window.sinceDay).toBe("2026-01-01");
+    expect(window.untilDay).toBe("2026-12-09");
+  });
+
   it("degrades an unknown resolved zone to UTC instead of crashing", () => {
     const resolved = new Intl.DateTimeFormat().resolvedOptions();
     const resolvedOptions = vi

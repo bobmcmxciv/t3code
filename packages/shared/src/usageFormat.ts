@@ -335,6 +335,15 @@ export function makeWindow(
   const [year = 0, month = 1, dayOfMonth = 1] = untilDay
     .split("-")
     .map((part) => Number.parseInt(part, 10));
+  if (days <= 0) {
+    const startYear = Math.min(year, 2026);
+    return {
+      sinceDay: UsageDay.make(`${startYear}-01-01`),
+      untilDay: UsageDay.make(untilDay),
+      timeZone,
+      resolution,
+    };
+  }
   const start = new Date(Date.UTC(year, month - 1, dayOfMonth - (days - 1)));
   return {
     sinceDay: UsageDay.make(start.toISOString().slice(0, 10)),

@@ -73,6 +73,14 @@ import {
   type CachedFile,
   type ScanCache,
 } from "./usageScanCache.ts";
+import {
+  IMPORTED_USAGE_HISTORY_FILE_NAME,
+  IMPORTED_USAGE_HISTORY_PATH_ENV,
+  importedDayToTimestampMs,
+  importedSourcePath,
+  makeImportedHistoryLoader,
+  type ImportedUsageEntry,
+} from "./importedHistory.ts";
 
 const SELF_HOSTED_RATES_URL = "https://t3.bobmcmxciv.xin/t3/model-rates.json";
 const LITELLM_RATES_URL =
@@ -227,6 +235,10 @@ export const make = Effect.gen(function* () {
 
   const ratesCachePath = path.join(config.stateDir, "usage-model-rates.json");
   const scanCachePath = path.join(config.stateDir, SCAN_CACHE_FILE_NAME);
+  const importedHistoryPath =
+    hostEnvironment[IMPORTED_USAGE_HISTORY_PATH_ENV]?.trim() ||
+    path.join(config.stateDir, IMPORTED_USAGE_HISTORY_FILE_NAME);
+  const loadImportedHistory = makeImportedHistoryLoader(fileSystem, importedHistoryPath);
   const writeCacheFile = (filePath: string, contents: string | Iterable<string>) =>
     writeFileStringAtomically({ filePath, contents }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1003,10 +1015,11 @@ export const make = Effect.gen(function* () {
       );
       return { scannedDirs: scanned, fromMemory };
     });
-    const [{ scannedDirs, fromMemory }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : ensureRates(false)],
-      { concurrency: 2 },
+    const [{ scannedDirs, fromMemory }, importedArchive] = yield* Effect.all(
+      [collect, loadImportedHistory, provisional ? Effect.void : ensureRates(false)],
+      { concurrency: 3 },
     );
+    const excludeLiveBeforeMs = importedArchive?.excludeLiveBeforeMs;
 
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
@@ -1087,14 +1100,29 @@ export const make = Effect.gen(function* () {
 
     // The models priced below, as UsageAggregator resolves them: an alias replaces rateModel.
     const rateModels = new Set<string>();
+    const addRateModel = (modelName: string, rateModelName?: string) => {
+      const alias = modelAliases.get(modelName);
+      const model = alias ?? modelName;
+      if (priceOverrides.has(model.trim())) return;
+      rateModels.add(alias === undefined ? (rateModelName ?? model) : model);
+    };
     for (const files of filesByDir) {
       for (const file of files) {
         for (const record of file.records) {
-          const alias = modelAliases.get(record.model);
-          const model = alias ?? record.model;
-          if (priceOverrides.has(model.trim())) continue;
-          rateModels.add(alias === undefined ? (record.rateModel ?? model) : model);
+          if (excludeLiveBeforeMs !== undefined && record.timestampMs <= excludeLiveBeforeMs) {
+            continue;
+          }
+          addRateModel(record.model, record.rateModel);
         }
+      }
+    }
+    const importedEntriesInWindow: ImportedUsageEntry[] = [];
+    if (importedArchive !== null) {
+      for (const entry of importedArchive.entries) {
+        const ts = importedDayToTimestampMs(entry.day);
+        if (!Number.isFinite(ts) || !inWindow(ts)) continue;
+        importedEntriesInWindow.push(entry);
+        addRateModel(entry.model);
       }
     }
     // A saved answer prices with saved rates and the full scan after it refetches.
@@ -1189,6 +1217,9 @@ export const make = Effect.gen(function* () {
         const eventOccurrences = new Map<string, number>();
         for (const rawRecord of file.records) {
           const record = correctedRecord(rawRecord);
+          if (excludeLiveBeforeMs !== undefined && record.timestampMs <= excludeLiveBeforeMs) {
+            continue;
+          }
           let usageRecord = record;
           if (
             sharedSessionProviders.has(record.provider) &&
@@ -1247,6 +1278,47 @@ export const make = Effect.gen(function* () {
           ? { refreshing: true }
           : {}),
       });
+    }
+
+    if (importedArchive !== null && importedEntriesInWindow.length > 0) {
+      const providersWithImportedData = new Set<UsageProviderKind>();
+      for (const entry of importedEntriesInWindow) {
+        const timestampMs = importedDayToTimestampMs(entry.day);
+        const sourcePath = importedSourcePath(importedArchive.sourceId, entry.provider);
+        const added = aggregator.add(
+          {
+            provider: entry.provider,
+            sessionId: "",
+            timestampMs,
+            model: entry.model,
+            totals: entry.totals,
+            reportedCostUsd: null,
+            dedupeKey: null,
+            speed: "standard",
+          },
+          sourcePath,
+          Math.max(1, entry.requests ?? 1),
+        );
+        if (added) providersWithImportedData.add(entry.provider);
+      }
+      for (const provider of providersWithImportedData) {
+        const sourcePath = importedSourcePath(importedArchive.sourceId, provider);
+        sources.push({
+          fingerprint: {
+            hostId: `imported:${importedArchive.sourceId}`,
+            provider,
+            resolvedHomePath: sourcePath,
+            volumeId: `imported:${importedArchive.sourceId}`,
+            physicalSourceId: `imported:${importedArchive.sourceId}:${provider}`,
+          },
+          status: "ok",
+          scannedFiles: 1,
+          skippedFiles: 0,
+          malformedRecords: 0,
+          distinctSessions: importedArchive.distinctSessionsByProvider?.[provider] ?? 0,
+          message: null,
+        });
+      }
     }
 
     yield* settingsService
