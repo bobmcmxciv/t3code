@@ -8,6 +8,11 @@ import {
   type CompanionVoiceAssistResponse,
   type CompanionVoiceCatalog,
   type CompanionVoiceEndpoint,
+  type CompanionVoiceListenMode,
+  type CompanionVoiceLiveTurnEvent,
+  type CompanionVoiceLiveTurnRequest,
+  type CompanionVoiceOpeningMode,
+  type CompanionVoiceOpeningRequest,
   type CompanionVoiceSummarizeResponse,
 } from "@t3tools/shared/companionVoice";
 import { useSyncExternalStore } from "react";
@@ -23,13 +28,29 @@ export interface G14VoiceSnapshot {
   readonly catalogLoading: boolean;
   readonly selectedVoice: string;
   readonly autoSpeak: boolean;
+  readonly openingMode: CompanionVoiceOpeningMode;
+  readonly listenMode: CompanionVoiceListenMode;
+  readonly lastGreetingText: string | null;
 }
 
 const STORAGE_VOICE_KEY = "hapi_g14_voice_id";
 const STORAGE_AUTO_SPEAK_KEY = "hapi_g14_auto_speak";
+const STORAGE_OPENING_MODE_KEY = "hapi_g14_opening_mode";
+const STORAGE_LISTEN_MODE_KEY = "hapi_g14_listen_mode";
 const INITIAL_JITTER_BUFFER_SEC = 0.28;
 const DISCONTINUITY_FADE_SEC = 0.003;
 const DEFAULT_PCM_SAMPLE_RATE = 16000;
+const LOCAL_GREETING_CACHE_MAX = 32;
+
+function readOpeningMode(): CompanionVoiceOpeningMode {
+  const raw = readStorage(STORAGE_OPENING_MODE_KEY);
+  return raw === "brief" || raw === "off" ? raw : "greet";
+}
+
+function readListenMode(): CompanionVoiceListenMode {
+  const raw = readStorage(STORAGE_LISTEN_MODE_KEY);
+  return raw === "verified" || raw === "manual" ? raw : "auto";
+}
 
 function readStorage(key: string): string | null {
   try {
@@ -78,6 +99,9 @@ class G14VoiceController {
     catalogLoading: false,
     selectedVoice: readStorage(STORAGE_VOICE_KEY) || "typhon",
     autoSpeak: readStorage(STORAGE_AUTO_SPEAK_KEY) === "1",
+    openingMode: readOpeningMode(),
+    listenMode: readListenMode(),
+    lastGreetingText: null,
   };
 
   private listeners = new Set<() => void>();
@@ -89,6 +113,7 @@ class G14VoiceController {
   private nextStartTime = 0;
   private generation = 0;
   private catalogPromise: Promise<CompanionVoiceCatalog | null> | null = null;
+  private greetingCache = new Map<string, { pcm: Int16Array; sampleRate: number; text: string }>();
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -153,6 +178,24 @@ class G14VoiceController {
   setAutoSpeak(enabled: boolean): void {
     writeStorage(STORAGE_AUTO_SPEAK_KEY, enabled ? "1" : "0");
     this.update({ autoSpeak: enabled });
+  }
+
+  setOpeningMode(mode: CompanionVoiceOpeningMode): void {
+    writeStorage(STORAGE_OPENING_MODE_KEY, mode);
+    this.update({ openingMode: mode });
+  }
+
+  setListenMode(mode: CompanionVoiceListenMode): void {
+    writeStorage(STORAGE_LISTEN_MODE_KEY, mode);
+    this.update({ listenMode: mode });
+  }
+
+  isSpeaking(): boolean {
+    return (
+      this.snapshot.status === "speaking" ||
+      this.snapshot.status === "synthesizing" ||
+      this.activeSources.size > 0
+    );
   }
 
   async setSelectedVoice(voiceId: string): Promise<void> {
@@ -606,8 +649,7 @@ class G14VoiceController {
     const voice = options?.voice || this.snapshot.selectedVoice || "typhon";
     const summarize = options?.summarize !== false;
 
-    const audioCtx =
-      typeof ReadableStream !== "undefined" ? createBrowserAudioContext() : null;
+    const audioCtx = typeof ReadableStream !== "undefined" ? createBrowserAudioContext() : null;
 
     if (!audioCtx) {
       try {
@@ -747,6 +789,566 @@ class G14VoiceController {
       throw new Error(data.error || `语音助手请求失败 (HTTP ${res.status})`);
     }
     return data;
+  }
+
+  private playCachedPcm(
+    ctx: AudioContext,
+    pcm: Int16Array,
+    sampleRate: number,
+    id: string,
+    gen: number,
+  ): void {
+    if (gen !== this.generation || pcm.length === 0) return;
+    const floats = new Float32Array(pcm.length);
+    for (let i = 0; i < pcm.length; i += 1) {
+      floats[i] = (pcm[i] ?? 0) / 32768;
+    }
+    this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
+    this.schedulePcmChunk(ctx, floats, sampleRate, gen);
+  }
+
+  async playGreeting(overrideVoice?: string): Promise<string | null> {
+    const voice = (overrideVoice || this.snapshot.selectedVoice || "typhon").trim();
+    const id = `greeting-${voice}`;
+    this.stop();
+    const gen = this.generation;
+    const controller = new AbortController();
+    this.abortController = controller;
+
+    const audioCtx = createBrowserAudioContext();
+    if (!audioCtx) return null;
+    this.activeAudioCtx = audioCtx;
+    this.nextStartTime = 0;
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume().catch(() => {});
+    }
+
+    try {
+      const cached = this.greetingCache.get(voice);
+      if (cached) {
+        this.greetingCache.delete(voice);
+        this.greetingCache.set(voice, cached);
+        this.update({ lastGreetingText: cached.text });
+        this.playCachedPcm(audioCtx, cached.pcm, cached.sampleRate, id, gen);
+        await this.waitForAudioDrain(audioCtx, gen);
+        if (gen === this.generation) {
+          this.cleanupAudio();
+          if (this.snapshot.activeId === id) {
+            this.update({ status: "idle", activeId: null });
+          }
+        }
+        return cached.text;
+      }
+
+      const url = voiceUrl("greeting");
+      if (!url) return null;
+      this.update({ status: "synthesizing", activeId: id, error: null });
+      const res = await fetch(url, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ voice }),
+        signal: controller.signal,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        this.update({
+          status: "error",
+          activeId: null,
+          authRequired: true,
+          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音",
+        });
+        return null;
+      }
+      if (!res.ok || !res.body) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || `开场白合成失败 (HTTP ${res.status})`);
+      }
+
+      const parsedRate = Number(res.headers.get("x-sample-rate") || DEFAULT_PCM_SAMPLE_RATE);
+      const sampleRate =
+        Number.isFinite(parsedRate) && parsedRate >= 8000 && parsedRate <= 96000
+          ? parsedRate
+          : DEFAULT_PCM_SAMPLE_RATE;
+      const encodedText = res.headers.get("x-greeting-text") || "";
+      let greetingText = "";
+      try {
+        greetingText = encodedText ? decodeURIComponent(encodedText) : "";
+      } catch {
+        greetingText = encodedText;
+      }
+      if (greetingText) {
+        this.update({ lastGreetingText: greetingText });
+      }
+
+      const reader = res.body.getReader();
+      let carryByte: number | null = null;
+      let firstAudioSeen = false;
+      const collectedSamples: Int16Array[] = [];
+      let totalSamples = 0;
+
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (controller.signal.aborted || gen !== this.generation) {
+            await reader.cancel().catch(() => {});
+            return greetingText || null;
+          }
+          if (!value || value.byteLength === 0) continue;
+
+          let bytes = value;
+          if (carryByte !== null) {
+            const merged = new Uint8Array(1 + value.byteLength);
+            merged[0] = carryByte;
+            merged.set(value, 1);
+            bytes = merged;
+            carryByte = null;
+          }
+          if ((bytes.byteLength & 1) === 1) {
+            carryByte = bytes[bytes.byteLength - 1] ?? null;
+            bytes = bytes.subarray(0, bytes.byteLength - 1);
+          }
+
+          const sampleCount = bytes.byteLength >> 1;
+          if (sampleCount === 0) continue;
+
+          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          const int16 = new Int16Array(sampleCount);
+          const floats = new Float32Array(sampleCount);
+          for (let i = 0; i < sampleCount; i += 1) {
+            const sample = view.getInt16(i * 2, true);
+            int16[i] = sample;
+            floats[i] = sample / 32768;
+          }
+          collectedSamples.push(int16);
+          totalSamples += sampleCount;
+
+          if (!firstAudioSeen) {
+            firstAudioSeen = true;
+            this.update({ status: "speaking", activeId: id, authRequired: false, error: null });
+          }
+          this.schedulePcmChunk(audioCtx, floats, sampleRate, gen);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      if (totalSamples > 0 && gen === this.generation) {
+        const merged = new Int16Array(totalSamples);
+        let off = 0;
+        for (const chunk of collectedSamples) {
+          merged.set(chunk, off);
+          off += chunk.length;
+        }
+        if (this.greetingCache.size >= LOCAL_GREETING_CACHE_MAX) {
+          const oldest = this.greetingCache.keys().next().value;
+          if (oldest) this.greetingCache.delete(oldest);
+        }
+        this.greetingCache.set(voice, { pcm: merged, sampleRate, text: greetingText });
+      }
+
+      await this.waitForAudioDrain(audioCtx, gen);
+      if (gen === this.generation) {
+        this.cleanupAudio();
+        if (this.snapshot.activeId === id) {
+          this.update({ status: "idle", activeId: null });
+        }
+      }
+      return greetingText || null;
+    } catch (err) {
+      if (controller.signal.aborted || gen !== this.generation) return null;
+      this.cleanupAudio();
+      this.update({
+        status: "error",
+        activeId: null,
+        error: err instanceof Error ? err.message : "开场白播报失败",
+      });
+      return null;
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+    }
+  }
+
+  async playOpening(
+    input: Omit<CompanionVoiceOpeningRequest, "mode" | "voice"> & {
+      readonly voice?: string;
+      readonly forceMode?: CompanionVoiceOpeningMode;
+    },
+  ): Promise<string | null> {
+    const openingMode = input.forceMode ?? this.snapshot.openingMode;
+    if (openingMode === "off") return null;
+    const voice = (input.voice || this.snapshot.selectedVoice || "typhon").trim();
+    const hasContext = Boolean(
+      input.pendingRequest?.trim() || (input.messages && input.messages.length > 0),
+    );
+    if (openingMode === "greet" || !hasContext) {
+      return this.playGreeting(voice);
+    }
+
+    const openUrl = voiceUrl("opening");
+    const audioCtx = createBrowserAudioContext();
+    if (!openUrl || !audioCtx || typeof ReadableStream === "undefined") {
+      return this.playGreeting(voice);
+    }
+
+    const id = `opening-brief-${Date.now()}`;
+    this.stop();
+    const gen = this.generation;
+    const controller = new AbortController();
+    this.abortController = controller;
+    this.activeAudioCtx = audioCtx;
+    this.nextStartTime = 0;
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume().catch(() => {});
+    }
+
+    try {
+      this.update({ status: "summarizing", activeId: id, error: null });
+      const res = await fetch(openUrl, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode: "brief",
+          voice,
+          threadTitle: input.threadTitle,
+          projectTitle: input.projectTitle,
+          pendingRequest: input.pendingRequest,
+          messages: input.messages,
+        }),
+        signal: controller.signal,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        this.update({
+          status: "error",
+          activeId: null,
+          authRequired: true,
+          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音",
+        });
+        return null;
+      }
+      if (!res.ok || !res.body) {
+        return this.playGreeting(voice);
+      }
+
+      const sentenceQueue: string[] = [];
+      let producerDone = false;
+      let wakeConsumer: (() => void) | null = null;
+      let fellBackToGreet = false;
+      let finalText = "";
+
+      const notifyConsumer = () => {
+        if (wakeConsumer) {
+          const fn = wakeConsumer;
+          wakeConsumer = null;
+          fn();
+        }
+      };
+
+      const enqueueSentence = (sentence: string) => {
+        if (!sentence.trim()) return;
+        sentenceQueue.push(sentence);
+        notifyConsumer();
+      };
+
+      const consumerPromise = (async (): Promise<boolean> => {
+        for (;;) {
+          while (sentenceQueue.length === 0) {
+            if (producerDone || controller.signal.aborted || gen !== this.generation) {
+              return true;
+            }
+            await new Promise<void>((resolve) => {
+              wakeConsumer = resolve;
+            });
+          }
+          const nextSentence = sentenceQueue.shift();
+          if (!nextSentence) continue;
+          const ok = await this.streamSentencePcm(
+            audioCtx,
+            nextSentence,
+            voice,
+            id,
+            gen,
+            controller.signal,
+          );
+          if (!ok) return false;
+        }
+      })();
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      const acc = new SpeechSentenceAccumulator();
+      let lineBuf = "";
+
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (controller.signal.aborted || gen !== this.generation) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          lineBuf += decoder.decode(value, { stream: true });
+          const lines = lineBuf.split(/\r?\n/);
+          lineBuf = lines.pop() ?? "";
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr) continue;
+            try {
+              const ev = JSON.parse(payloadStr) as {
+                type?: string;
+                delta?: string;
+                text?: string;
+              };
+              if (ev.type === "greet") {
+                fellBackToGreet = true;
+                finalText = ev.text || "";
+              } else if (ev.type === "delta" && ev.delta) {
+                finalText += ev.delta;
+                for (const s of acc.push(ev.delta)) enqueueSentence(s);
+              } else if (ev.type === "done") {
+                if (ev.text && !finalText) finalText = ev.text;
+                for (const s of acc.flush()) enqueueSentence(s);
+              }
+            } catch {}
+          }
+        }
+        for (const s of acc.flush()) enqueueSentence(s);
+      } finally {
+        reader.releaseLock();
+        producerDone = true;
+        notifyConsumer();
+      }
+
+      if (fellBackToGreet && !controller.signal.aborted && gen === this.generation) {
+        await consumerPromise;
+        return this.playGreeting(voice);
+      }
+
+      if (finalText.trim()) {
+        this.update({ lastGreetingText: finalText.trim() });
+      }
+      const consumerOk = await consumerPromise;
+      if (!consumerOk || controller.signal.aborted || gen !== this.generation) {
+        return finalText.trim() || null;
+      }
+
+      await this.waitForAudioDrain(audioCtx, gen);
+      if (gen === this.generation) {
+        this.cleanupAudio();
+        if (this.snapshot.activeId === id) {
+          this.update({ status: "idle", activeId: null });
+        }
+      }
+      return finalText.trim() || null;
+    } catch (err) {
+      if (controller.signal.aborted || gen !== this.generation) return null;
+      this.cleanupAudio();
+      this.update({
+        status: "error",
+        activeId: null,
+        error: err instanceof Error ? err.message : "会话速报播报失败",
+      });
+      return null;
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+    }
+  }
+
+  async runLiveTurn(
+    payload: CompanionVoiceLiveTurnRequest,
+    callbacks?: {
+      readonly onTranscript?: (text: string) => void;
+      readonly onIgnored?: (reason: "voiceprint_mismatch" | "no_speech") => void;
+      readonly onConfirmCommand?: (action: "send" | "cancel", spokenReply: string) => void;
+      readonly onSpeechDelta?: (delta: string) => void;
+      readonly onIntent?: (intent: "qa" | "command") => void;
+    },
+  ): Promise<CompanionVoiceAssistResponse | null> {
+    const url = voiceUrl("live-turn");
+    if (!url) {
+      throw new Error("未配置 Companion 语音地址");
+    }
+
+    this.stop();
+    const gen = this.generation;
+    const controller = new AbortController();
+    this.abortController = controller;
+    const id = `live-${Date.now()}`;
+    const voice = this.snapshot.selectedVoice || "typhon";
+    const audioCtx = typeof ReadableStream !== "undefined" ? createBrowserAudioContext() : null;
+    if (audioCtx) {
+      this.activeAudioCtx = audioCtx;
+      this.nextStartTime = 0;
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume().catch(() => {});
+      }
+    }
+
+    try {
+      this.update({ status: "summarizing", activeId: id, error: null });
+      const res = await fetch(url, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        this.update({
+          status: "error",
+          activeId: null,
+          authRequired: true,
+          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音助手",
+        });
+        throw new Error("请先在「节点与状态」登录管理员账号以启用 G14 语音助手");
+      }
+
+      if (!res.ok || !res.body) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || `语音助手请求失败 (HTTP ${res.status})`);
+      }
+
+      const sentenceQueue: string[] = [];
+      let producerDone = false;
+      let wakeConsumer: (() => void) | null = null;
+      let finalResult: CompanionVoiceAssistResponse | null = null;
+      let streamError: string | null = null;
+
+      const notifyConsumer = () => {
+        if (wakeConsumer) {
+          const fn = wakeConsumer;
+          wakeConsumer = null;
+          fn();
+        }
+      };
+
+      const enqueueSentence = (sentence: string) => {
+        if (!sentence.trim()) return;
+        sentenceQueue.push(sentence);
+        notifyConsumer();
+      };
+
+      const consumerPromise = (async (): Promise<boolean> => {
+        if (!audioCtx) return true;
+        for (;;) {
+          while (sentenceQueue.length === 0) {
+            if (producerDone || controller.signal.aborted || gen !== this.generation) {
+              return true;
+            }
+            await new Promise<void>((resolve) => {
+              wakeConsumer = resolve;
+            });
+          }
+          const nextSentence = sentenceQueue.shift();
+          if (!nextSentence) continue;
+          const ok = await this.streamSentencePcm(
+            audioCtx,
+            nextSentence,
+            voice,
+            id,
+            gen,
+            controller.signal,
+          );
+          if (!ok) return false;
+        }
+      })();
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      const acc = new SpeechSentenceAccumulator();
+      let lineBuf = "";
+
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (controller.signal.aborted || gen !== this.generation) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          lineBuf += decoder.decode(value, { stream: true });
+          const lines = lineBuf.split(/\r?\n/);
+          lineBuf = lines.pop() ?? "";
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr) continue;
+            try {
+              const ev = JSON.parse(payloadStr) as CompanionVoiceLiveTurnEvent;
+              if (ev.type === "transcript") {
+                callbacks?.onTranscript?.(ev.text);
+              } else if (ev.type === "ignored") {
+                callbacks?.onIgnored?.(ev.reason);
+              } else if (ev.type === "confirm_command") {
+                callbacks?.onConfirmCommand?.(ev.action, ev.spokenReply);
+              } else if (ev.type === "intent") {
+                callbacks?.onIntent?.(ev.intent);
+              } else if (ev.type === "speech_delta") {
+                callbacks?.onSpeechDelta?.(ev.delta);
+                for (const s of acc.push(ev.delta)) enqueueSentence(s);
+              } else if (ev.type === "result") {
+                finalResult = {
+                  ok: true,
+                  intent: ev.intent,
+                  spokenReply: ev.spokenReply,
+                  ...(ev.instruction ? { instruction: ev.instruction } : {}),
+                  model: ev.model,
+                };
+              } else if (ev.type === "error") {
+                streamError = ev.error;
+              } else if (ev.type === "done") {
+                for (const s of acc.flush()) enqueueSentence(s);
+              }
+            } catch {}
+          }
+        }
+        for (const s of acc.flush()) enqueueSentence(s);
+      } finally {
+        reader.releaseLock();
+        producerDone = true;
+        notifyConsumer();
+      }
+
+      if (streamError) {
+        throw new Error(streamError);
+      }
+
+      const consumerOk = await consumerPromise;
+      if (audioCtx && consumerOk && !controller.signal.aborted && gen === this.generation) {
+        await this.waitForAudioDrain(audioCtx, gen);
+      }
+      if (gen === this.generation) {
+        this.cleanupAudio();
+        if (this.snapshot.activeId === id) {
+          this.update({ status: "idle", activeId: null });
+        }
+      }
+      return finalResult;
+    } catch (err) {
+      if (controller.signal.aborted || gen !== this.generation) return null;
+      this.cleanupAudio();
+      this.update({
+        status: "error",
+        activeId: null,
+        error: err instanceof Error ? err.message : "语音助手处理失败",
+      });
+      throw err;
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+    }
   }
 }
 

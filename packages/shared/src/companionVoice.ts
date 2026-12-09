@@ -15,11 +15,17 @@ export interface CompanionVoiceCatalog {
   readonly sampleRate: number;
   readonly defaultVoice: string;
   readonly voices: readonly CompanionVoiceEntry[];
+  readonly voiceprintCount?: number;
   readonly voiceQaReady: boolean;
   readonly qwenRealtimeReady: boolean;
+  readonly asrReady?: boolean;
+  readonly liveVoiceReady?: boolean;
+  readonly liveModel?: string;
 }
 
 export type CompanionVoiceAssistMode = "auto" | "qa" | "command";
+export type CompanionVoiceOpeningMode = "greet" | "brief" | "off";
+export type CompanionVoiceListenMode = "auto" | "verified" | "manual";
 
 export interface CompanionVoiceSessionMessage {
   readonly role: "user" | "assistant";
@@ -50,11 +56,66 @@ export interface CompanionVoiceSummarizeResponse {
   readonly model: string;
 }
 
+export interface CompanionVoiceOpeningRequest {
+  readonly mode: "greet" | "brief";
+  readonly voice?: string;
+  readonly threadTitle?: string;
+  readonly projectTitle?: string;
+  readonly pendingRequest?: string;
+  readonly messages?: readonly CompanionVoiceSessionMessage[];
+}
+
+export interface CompanionVoiceLiveTurnRequest {
+  readonly audioBase64?: string;
+  readonly transcript?: string;
+  readonly mode?: CompanionVoiceAssistMode;
+  readonly listenMode?: CompanionVoiceListenMode;
+  readonly threadTitle?: string;
+  readonly projectTitle?: string;
+  readonly pendingRequest?: string;
+  readonly pendingInstruction?: string;
+  readonly messages?: readonly CompanionVoiceSessionMessage[];
+  readonly history?: readonly CompanionVoiceSessionMessage[];
+}
+
+export type CompanionVoiceLiveTurnEvent =
+  | {
+      readonly type: "transcript";
+      readonly text: string;
+      readonly asrModel?: string;
+      readonly asrMs?: number;
+    }
+  | {
+      readonly type: "ignored";
+      readonly reason: "voiceprint_mismatch" | "no_speech";
+      readonly score?: number | null;
+    }
+  | {
+      readonly type: "confirm_command";
+      readonly action: "send" | "cancel";
+      readonly spokenReply: string;
+    }
+  | { readonly type: "intent"; readonly intent: "qa" | "command" }
+  | { readonly type: "speech_delta"; readonly delta: string }
+  | {
+      readonly type: "result";
+      readonly intent: "qa" | "command";
+      readonly spokenReply: string;
+      readonly instruction?: string;
+      readonly model: string;
+    }
+  | { readonly type: "error"; readonly error: string }
+  | { readonly type: "done"; readonly model?: string };
+
 export type CompanionVoiceEndpoint =
   | "catalog"
   | "preferences"
   | "tts"
   | "tts-stream"
+  | "greeting"
+  | "opening"
+  | "transcribe"
+  | "live-turn"
   | "summarize"
   | "summarize-stream"
   | "session-assist"
@@ -230,4 +291,70 @@ export class SpeechSentenceAccumulator {
 export function splitTextIntoSpeechSentences(text: string): string[] {
   const acc = new SpeechSentenceAccumulator();
   return [...acc.push(text), ...acc.flush()];
+}
+
+export function computePcmRms(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = samples[i] ?? 0;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / samples.length);
+}
+
+export function downsampleFloat32ToPcm16(
+  samples: Float32Array,
+  inputSampleRate: number,
+  targetSampleRate = 16000,
+): Int16Array {
+  if (samples.length === 0 || inputSampleRate <= 0 || targetSampleRate <= 0) {
+    return new Int16Array(0);
+  }
+  if (inputSampleRate === targetSampleRate) {
+    const out = new Int16Array(samples.length);
+    for (let i = 0; i < samples.length; i += 1) {
+      const clamped = Math.max(-1, Math.min(1, samples[i] ?? 0));
+      out[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+    }
+    return out;
+  }
+  const ratio = inputSampleRate / targetSampleRate;
+  const outLength = Math.max(1, Math.floor(samples.length / ratio));
+  const out = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i += 1) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(samples.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let acc = 0;
+    for (let j = start; j < end; j += 1) {
+      acc += samples[j] ?? 0;
+    }
+    const avg = acc / (end - start);
+    const clamped = Math.max(-1, Math.min(1, avg));
+    out[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+  }
+  return out;
+}
+
+const BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function encodeInt16PcmToBase64(pcm: Int16Array): string {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  if (bytes.byteLength === 0) return "";
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += 3) {
+    const b0 = bytes[i] ?? 0;
+    const has1 = i + 1 < bytes.byteLength;
+    const has2 = i + 2 < bytes.byteLength;
+    const b1 = has1 ? (bytes[i + 1] ?? 0) : 0;
+    const b2 = has2 ? (bytes[i + 2] ?? 0) : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    parts.push(
+      BASE64_CHARS[(triplet >> 18) & 63] ?? "A",
+      BASE64_CHARS[(triplet >> 12) & 63] ?? "A",
+      has1 ? (BASE64_CHARS[(triplet >> 6) & 63] ?? "A") : "=",
+      has2 ? (BASE64_CHARS[triplet & 63] ?? "A") : "=",
+    );
+  }
+  return parts.join("");
 }

@@ -1,5 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion G14 + on-device Sherpa-ONNX voice runtime for Mobile */
-import { DEFAULT_COMPANION_PUBLIC_ORIGIN, resolveCompanionOrigin } from "@t3tools/shared/companionSubscriptions";
+import {
+  DEFAULT_COMPANION_PUBLIC_ORIGIN,
+  resolveCompanionOrigin,
+} from "@t3tools/shared/companionSubscriptions";
 import {
   cleanTextForVoiceSpeech,
   DEFAULT_LOCAL_TTS_MODEL_ID,
@@ -13,6 +16,11 @@ import {
   type CompanionVoiceAssistResponse,
   type CompanionVoiceCatalog,
   type CompanionVoiceEndpoint,
+  type CompanionVoiceListenMode,
+  type CompanionVoiceLiveTurnEvent,
+  type CompanionVoiceLiveTurnRequest,
+  type CompanionVoiceOpeningMode,
+  type CompanionVoiceOpeningRequest,
   type CompanionVoiceSummarizeResponse,
   type LocalTtsEngineMode,
   type LocalTtsModelDescriptor,
@@ -53,6 +61,9 @@ export interface MobileG14VoiceSnapshot {
   readonly catalogLoading: boolean;
   readonly selectedVoice: string;
   readonly autoSpeak: boolean;
+  readonly openingMode: CompanionVoiceOpeningMode;
+  readonly listenMode: CompanionVoiceListenMode;
+  readonly lastGreetingText: string | null;
   // Plan B: On-device Sherpa-ONNX offline neural TTS (Kokoro v1.1 int8)
   readonly engineMode: LocalTtsEngineMode;
   readonly localNativeAvailable: boolean;
@@ -76,6 +87,48 @@ interface PersistedVoicePrefs {
   readonly localSpeakerId?: number;
   readonly localSpeed?: number;
   readonly selectedVoice?: string;
+  readonly openingMode?: CompanionVoiceOpeningMode;
+  readonly listenMode?: CompanionVoiceListenMode;
+}
+
+function wrapPcmAsWav(
+  pcm: Uint8Array,
+  sampleRate = 16000,
+  channels = 1,
+  bitsPerSample = 16,
+): Uint8Array {
+  if (
+    pcm.byteLength >= 12 &&
+    pcm[0] === 0x52 &&
+    pcm[1] === 0x49 &&
+    pcm[2] === 0x46 &&
+    pcm[3] === 0x46
+  ) {
+    return pcm;
+  }
+  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+  const blockAlign = (channels * bitsPerSample) / 8;
+  const dataSize = pcm.byteLength;
+  const out = new Uint8Array(44 + dataSize);
+  const view = new DataView(out.buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) out[off + i] = s.charCodeAt(i);
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+  out.set(pcm, 44);
+  return out;
 }
 
 const VOICE_PREFS_FILENAME = "t3-local-tts-prefs.json";
@@ -105,6 +158,9 @@ class MobileG14VoiceController {
     catalogLoading: false,
     selectedVoice: "typhon",
     autoSpeak: false,
+    openingMode: "greet",
+    listenMode: "auto",
+    lastGreetingText: null,
     engineMode: "auto",
     localNativeAvailable: getLocalTtsNativeModule() !== null,
     localModelId: DEFAULT_LOCAL_TTS_MODEL_ID,
@@ -175,6 +231,16 @@ class MobileG14VoiceController {
         ...(typeof parsed.selectedVoice === "string" && parsed.selectedVoice.trim()
           ? { selectedVoice: parsed.selectedVoice.trim() }
           : {}),
+        ...(parsed.openingMode === "greet" ||
+        parsed.openingMode === "brief" ||
+        parsed.openingMode === "off"
+          ? { openingMode: parsed.openingMode }
+          : {}),
+        ...(parsed.listenMode === "auto" ||
+        parsed.listenMode === "verified" ||
+        parsed.listenMode === "manual"
+          ? { listenMode: parsed.listenMode }
+          : {}),
       };
       if (Object.keys(patch).length > 0) {
         this.update(patch);
@@ -191,6 +257,8 @@ class MobileG14VoiceController {
         localSpeakerId: this.snapshot.localSpeakerId,
         localSpeed: this.snapshot.localSpeed,
         selectedVoice: this.snapshot.selectedVoice,
+        openingMode: this.snapshot.openingMode,
+        listenMode: this.snapshot.listenMode,
       };
       file.write(JSON.stringify(payload));
     } catch {}
@@ -235,9 +303,7 @@ class MobileG14VoiceController {
           models?: readonly LocalTtsModelDescriptor[];
         };
         const picked =
-          data.models?.find((m) => m.id === this.snapshot.localModelId) ??
-          data.models?.[0] ??
-          null;
+          data.models?.find((m) => m.id === this.snapshot.localModelId) ?? data.models?.[0] ?? null;
         if (picked) {
           this.update({
             localModelManifest: picked,
@@ -437,6 +503,24 @@ class MobileG14VoiceController {
 
   setAutoSpeak(enabled: boolean): void {
     this.update({ autoSpeak: enabled });
+  }
+
+  setOpeningMode(mode: CompanionVoiceOpeningMode): void {
+    this.update({ openingMode: mode });
+    void this.persistPrefs();
+  }
+
+  setListenMode(mode: CompanionVoiceListenMode): void {
+    this.update({ listenMode: mode });
+    void this.persistPrefs();
+  }
+
+  isSpeaking(): boolean {
+    return (
+      this.snapshot.status === "speaking" ||
+      this.snapshot.status === "synthesizing" ||
+      this.activePlayer !== null
+    );
   }
 
   async setSelectedVoice(voiceId: string): Promise<void> {
@@ -747,8 +831,7 @@ class MobileG14VoiceController {
         return currentResult;
       }
 
-      pendingFetch =
-        i + 1 < sentences.length ? fetchSentenceFile(sentences[i + 1]!, i + 1) : null;
+      pendingFetch = i + 1 < sentences.length ? fetchSentenceFile(sentences[i + 1]!, i + 1) : null;
 
       this.update({
         status: "speaking",
@@ -897,6 +980,310 @@ class MobileG14VoiceController {
       throw new Error(data.error || `语音助手请求失败 (HTTP ${res.status})`);
     }
     return data;
+  }
+
+  async playGreeting(overrideVoice?: string): Promise<string | null> {
+    await this.ensurePrefsLoaded();
+    const voice = (overrideVoice || this.snapshot.selectedVoice || "typhon").trim();
+    const localInstalled = Boolean(this.snapshot.localModelStatus?.installed);
+    if (
+      this.snapshot.engineMode === "local" ||
+      (this.snapshot.engineMode === "auto" &&
+        this.snapshot.catalog !== null &&
+        !this.snapshot.catalog.online &&
+        localInstalled)
+    ) {
+      const localText = "语音助手已就绪，请说。";
+      this.update({ lastGreetingText: localText });
+      await this.speak(`mobile-greeting-local-${Date.now()}`, localText, {
+        summarize: false,
+        forceEngine: "local",
+      });
+      return localText;
+    }
+
+    const url = mobileVoiceUrl("greeting");
+    if (!url) return null;
+
+    const id = `mobile-greeting-${voice}`;
+    this.stop();
+    const gen = this.generation;
+    const controller = new AbortController();
+    this.abortController = controller;
+
+    try {
+      const { File, Paths } = await import("expo-file-system");
+      const safeVoice = voice.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const cacheFile = new File(Paths.cache, `g14-greet-v1-${safeVoice}.wav`);
+      let greetingText = this.snapshot.lastGreetingText || "";
+
+      if (cacheFile.exists && cacheFile.size > 1000) {
+        this.update({
+          status: "speaking",
+          activeId: id,
+          activeEngine: "remote",
+          authRequired: false,
+          error: null,
+        });
+        await this.playAudioFile(cacheFile, gen);
+        if (gen === this.generation && this.snapshot.activeId === id) {
+          this.cleanupPlayback();
+          this.update({ status: "idle", activeId: null, activeEngine: null });
+        }
+        return greetingText || null;
+      }
+
+      this.update({ status: "synthesizing", activeId: id, activeEngine: "remote", error: null });
+      const res = await fetch(url, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ voice }),
+        signal: controller.signal,
+      });
+      if (res.status === 401 || res.status === 403) {
+        this.update({
+          status: "error",
+          activeId: null,
+          activeEngine: null,
+          authRequired: true,
+          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音",
+        });
+        return null;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || `开场白合成失败 (HTTP ${res.status})`);
+      }
+
+      const sampleRate = Number(res.headers.get("x-sample-rate") || 16000) || 16000;
+      const encodedText = res.headers.get("x-greeting-text") || "";
+      try {
+        greetingText = encodedText ? decodeURIComponent(encodedText) : "";
+      } catch {
+        greetingText = encodedText;
+      }
+      const rawBytes = new Uint8Array(await res.arrayBuffer());
+      if (controller.signal.aborted || gen !== this.generation) return greetingText || null;
+
+      const wavBytes = wrapPcmAsWav(rawBytes, sampleRate, 1, 16);
+      cacheFile.write(wavBytes);
+      this.update({
+        status: "speaking",
+        activeId: id,
+        activeEngine: "remote",
+        authRequired: false,
+        error: null,
+        ...(greetingText ? { lastGreetingText: greetingText } : {}),
+      });
+      await this.playAudioFile(cacheFile, gen);
+      if (gen === this.generation && this.snapshot.activeId === id) {
+        this.cleanupPlayback();
+        this.update({ status: "idle", activeId: null, activeEngine: null });
+      }
+      return greetingText || null;
+    } catch (err) {
+      if (controller.signal.aborted || gen !== this.generation) return null;
+      this.cleanupPlayback();
+      this.update({
+        status: "error",
+        activeId: null,
+        activeEngine: null,
+        error: err instanceof Error ? err.message : "开场白播报失败",
+      });
+      return null;
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+    }
+  }
+
+  async playOpening(
+    input: Omit<CompanionVoiceOpeningRequest, "mode" | "voice"> & {
+      readonly voice?: string;
+      readonly forceMode?: CompanionVoiceOpeningMode;
+    },
+  ): Promise<string | null> {
+    await this.ensurePrefsLoaded();
+    const openingMode = input.forceMode ?? this.snapshot.openingMode;
+    if (openingMode === "off") return null;
+    const voice = (input.voice || this.snapshot.selectedVoice || "typhon").trim();
+    const hasContext = Boolean(
+      input.pendingRequest?.trim() || (input.messages && input.messages.length > 0),
+    );
+    if (openingMode === "greet" || !hasContext) {
+      return this.playGreeting(voice);
+    }
+
+    const openUrl = mobileVoiceUrl("opening");
+    if (!openUrl) return this.playGreeting(voice);
+
+    try {
+      this.update({ status: "summarizing", activeId: `opening-${Date.now()}`, error: null });
+      const res = await fetch(openUrl, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode: "brief",
+          voice,
+          ...(input.threadTitle ? { threadTitle: input.threadTitle } : {}),
+          ...(input.projectTitle ? { projectTitle: input.projectTitle } : {}),
+          ...(input.pendingRequest ? { pendingRequest: input.pendingRequest } : {}),
+          ...(input.messages ? { messages: input.messages } : {}),
+        }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        this.update({
+          status: "error",
+          activeId: null,
+          authRequired: true,
+          error: "请先在「节点与状态」登录管理员账号以启用 G14 语音",
+        });
+        return null;
+      }
+      if (!res.ok) return this.playGreeting(voice);
+
+      const rawText = await res.text();
+      let briefText = "";
+      let fellBackToGreet = false;
+      for (const rawLine of rawText.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        try {
+          const ev = JSON.parse(line.slice(5).trim()) as {
+            type?: string;
+            delta?: string;
+            text?: string;
+          };
+          if (ev.type === "greet") {
+            fellBackToGreet = true;
+          } else if (ev.type === "delta" && ev.delta) {
+            briefText += ev.delta;
+          } else if (ev.type === "done" && ev.text && !briefText) {
+            briefText = ev.text;
+          }
+        } catch {}
+      }
+
+      if (fellBackToGreet || !briefText.trim()) {
+        return this.playGreeting(voice);
+      }
+      const cleanBrief = briefText.trim();
+      this.update({ lastGreetingText: cleanBrief });
+      await this.speak(`mobile-brief-${Date.now()}`, cleanBrief, {
+        summarize: false,
+        voice,
+      });
+      return cleanBrief;
+    } catch {
+      return this.playGreeting(voice);
+    }
+  }
+
+  async runLiveTurn(
+    payload: CompanionVoiceLiveTurnRequest,
+    callbacks?: {
+      readonly onTranscript?: (text: string) => void;
+      readonly onIgnored?: (reason: "voiceprint_mismatch" | "no_speech") => void;
+      readonly onConfirmCommand?: (action: "send" | "cancel", spokenReply: string) => void;
+    },
+  ): Promise<CompanionVoiceAssistResponse | null> {
+    await this.ensurePrefsLoaded();
+    const url = mobileVoiceUrl("live-turn");
+    if (!url) {
+      throw new Error("未配置 Companion 语音地址");
+    }
+
+    this.stop();
+    const controller = new AbortController();
+    this.abortController = controller;
+
+    try {
+      this.update({ status: "summarizing", activeId: `live-${Date.now()}`, error: null });
+      const res = await fetch(url, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        this.update({
+          status: "idle",
+          activeId: null,
+          authRequired: true,
+        });
+        throw new Error("请先在「节点与状态」登录管理员账号以启用 G14 语音助手");
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || `语音助手请求失败 (HTTP ${res.status})`);
+      }
+
+      const rawText = await res.text();
+      if (controller.signal.aborted) return null;
+
+      let finalResult: CompanionVoiceAssistResponse | null = null;
+      let confirmReply = "";
+      let streamError: string | null = null;
+
+      for (const rawLine of rawText.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        try {
+          const ev = JSON.parse(line.slice(5).trim()) as CompanionVoiceLiveTurnEvent;
+          if (ev.type === "transcript") {
+            callbacks?.onTranscript?.(ev.text);
+          } else if (ev.type === "ignored") {
+            callbacks?.onIgnored?.(ev.reason);
+          } else if (ev.type === "confirm_command") {
+            confirmReply = ev.spokenReply;
+            callbacks?.onConfirmCommand?.(ev.action, ev.spokenReply);
+          } else if (ev.type === "result") {
+            finalResult = {
+              ok: true,
+              intent: ev.intent,
+              spokenReply: ev.spokenReply,
+              ...(ev.instruction ? { instruction: ev.instruction } : {}),
+              model: ev.model,
+            };
+          } else if (ev.type === "error") {
+            streamError = ev.error;
+          }
+        } catch {}
+      }
+
+      if (streamError) {
+        throw new Error(streamError);
+      }
+
+      const toSpeak = finalResult?.spokenReply || confirmReply;
+      if (toSpeak) {
+        await this.speak(`mobile-live-${Date.now()}`, toSpeak, {
+          summarize: false,
+        });
+      } else {
+        this.update({ status: "idle", activeId: null, activeEngine: null });
+      }
+      return finalResult;
+    } catch (err) {
+      if (controller.signal.aborted) return null;
+      this.cleanupPlayback();
+      this.update({
+        status: "error",
+        activeId: null,
+        activeEngine: null,
+        error: err instanceof Error ? err.message : "语音助手处理失败",
+      });
+      throw err;
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+    }
   }
 }
 

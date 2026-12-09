@@ -1,9 +1,13 @@
 /* oxlint-disable t3code/no-untranslated-copy -- Chinese-only Companion G14 voice assistant bar */
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
+  encodeInt16PcmToBase64,
   selectRecentVoiceSessionMessages,
   type CompanionVoiceAssistMode,
   type CompanionVoiceAssistResponse,
+  type CompanionVoiceListenMode,
+  type CompanionVoiceOpeningMode,
+  type CompanionVoiceSessionMessage,
 } from "@t3tools/shared/companionVoice";
 import {
   AudioLinesIcon,
@@ -12,6 +16,7 @@ import {
   Loader2Icon,
   MicIcon,
   MicOffIcon,
+  PhoneOffIcon,
   SendIcon,
   SquareIcon,
   Volume2Icon,
@@ -21,7 +26,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { g14VoiceController, useG14VoiceState } from "~/lib/companionVoice";
-import { useEnvironmentSpeechInput } from "~/speech/useEnvironmentSpeechInput";
+import { LiveMicVadCapture } from "~/lib/liveVoiceCapture";
 import type { ChatMessage } from "~/types";
 import { Button } from "../ui/button";
 
@@ -37,28 +42,9 @@ interface CompanionVoiceBarProps {
   readonly onFillComposer: (instruction: string) => void;
 }
 
-type BrowserSpeechRecognitionCtor = new () => {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: ((ev: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-};
-
-function getBrowserSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as {
-    SpeechRecognition?: BrowserSpeechRecognitionCtor;
-    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
+type LiveUiPhase = "idle" | "opening" | "listening" | "hearing" | "thinking" | "speaking";
 
 export function CompanionVoiceBar({
-  environmentId,
   threadId,
   threadTitle,
   projectTitle,
@@ -75,17 +61,57 @@ export function CompanionVoiceBar({
   const [submitting, setSubmitting] = useState(false);
   const [sendingInstruction, setSendingInstruction] = useState(false);
   const [assistError, setAssistError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [lastTranscript, setLastTranscript] = useState<string | null>(null);
+  const [streamingReply, setStreamingReply] = useState("");
   const [lastResult, setLastResult] = useState<CompanionVoiceAssistResponse | null>(null);
   const [editedInstruction, setEditedInstruction] = useState("");
-  const [browserListening, setBrowserListening] = useState(false);
-  const recognitionRef = useRef<InstanceType<BrowserSpeechRecognitionCtor> | null>(null);
+
+  // Full-duplex live voice state
+  const [liveActive, setLiveActive] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const [hearing, setHearing] = useState(false);
+  const [openingInFlight, setOpeningInFlight] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+
+  const captureRef = useRef<LiveMicVadCapture | null>(null);
+  const liveActiveRef = useRef(false);
+  const submittingRef = useRef(false);
+  const voiceHistoryRef = useRef<CompanionVoiceSessionMessage[]>([]);
+  const lastResultRef = useRef<CompanionVoiceAssistResponse | null>(null);
+  const editedInstructionRef = useRef("");
+  const modeRef = useRef<CompanionVoiceAssistMode>(mode);
+  const listenModeRef = useRef<CompanionVoiceListenMode>(voice.listenMode);
+  const latestContextRef = useRef({
+    threadId,
+    threadTitle,
+    projectTitle,
+    pendingRequestSummary,
+    canSendToThread,
+    recentSessionMessages: [] as CompanionVoiceSessionMessage[],
+    onSendInstruction,
+  });
 
   const recentSessionMessages = selectRecentVoiceSessionMessages(
     messages.map((m) => ({ role: m.role, text: m.text })),
     8,
     1000,
   );
+
+  // Sync refs for async VAD / SSE callbacks without stale closures
+  modeRef.current = mode;
+  listenModeRef.current = voice.listenMode;
+  lastResultRef.current = lastResult;
+  editedInstructionRef.current = editedInstruction;
+  latestContextRef.current = {
+    threadId,
+    threadTitle,
+    projectTitle,
+    pendingRequestSummary,
+    canSendToThread,
+    recentSessionMessages,
+    onSendInstruction,
+  };
 
   // Track latest completed assistant message for optional G14 auto-broadcast
   let latestCompletedAssistant: ChatMessage | null = null;
@@ -102,19 +128,20 @@ export function CompanionVoiceBar({
     messageId: null,
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- triggers G14 TTS when a new assistant reply finishes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets per-thread voice history and triggers optional auto-speak
   useEffect(() => {
     if (seenAutoSpeakRef.current.threadId !== threadId) {
       seenAutoSpeakRef.current = {
         threadId,
         messageId: latestCompletedAssistant?.id ?? null,
       };
+      voiceHistoryRef.current = [];
       return;
     }
     const nextId = latestCompletedAssistant?.id ?? null;
     if (!nextId || nextId === seenAutoSpeakRef.current.messageId) return;
     seenAutoSpeakRef.current = { threadId, messageId: nextId };
-    if (voice.autoSpeak && latestCompletedAssistant) {
+    if (voice.autoSpeak && latestCompletedAssistant && !liveActiveRef.current) {
       void g14VoiceController.speak(latestCompletedAssistant.id, latestCompletedAssistant.text, {
         summarize: true,
       });
@@ -129,135 +156,32 @@ export function CompanionVoiceBar({
     }
   }, [expanded, voice.catalog, voice.catalogLoading]);
 
-  const submitVoiceAssist = async (
-    rawTranscript: string,
-    overrideMode?: CompanionVoiceAssistMode,
-  ) => {
-    const transcript = rawTranscript.trim();
-    if (!transcript || submitting) return;
-    setSubmitting(true);
-    setAssistError(null);
-    setLastTranscript(transcript);
-    try {
-      const res = await g14VoiceController.requestSessionAssist({
-        transcript,
-        mode: overrideMode ?? mode,
-        ...(threadTitle ? { threadTitle } : {}),
-        ...(projectTitle ? { projectTitle } : {}),
-        ...(pendingRequestSummary ? { pendingRequest: pendingRequestSummary } : {}),
-        messages: recentSessionMessages,
-      });
-      setLastResult(res);
-      setInputText("");
-      if (res.intent === "command" && res.instruction) {
-        setEditedInstruction(res.instruction);
-      } else {
-        setEditedInstruction("");
-      }
-      if (res.spokenReply) {
-        void g14VoiceController.speak(`assist-${Date.now()}`, res.spokenReply, {
-          summarize: false,
-        });
-      }
-    } catch (err) {
-      setAssistError(err instanceof Error ? err.message : "语音助手处理失败");
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  // Dispose live microphone capture on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases microphone stream on unmount
+  useEffect(() => {
+    return () => {
+      liveActiveRef.current = false;
+      captureRef.current?.dispose();
+      captureRef.current = null;
+    };
+  }, []);
 
-  // Reuse Hapi Code's native environment speech input (Whisper / Apple Speech) when available
-  const envSpeech = useEnvironmentSpeechInput({
-    environmentId,
-    ownerKey: `g14-voice-assist:${threadId ?? "draft"}`,
-    offerSetup: false,
-    readDraft: () => ({ text: "", selection: { start: 0, end: 0 } }),
-    commitDraft: (text) => {
-      const clean = text.trim();
-      if (!clean) return;
-      setInputText(clean);
-      void submitVoiceAssist(clean);
-    },
-  });
-
-  const envPhase = envSpeech.state.phase;
-  const isEnvRecording = envPhase === "recording" || envPhase === "preparing";
-  const isEnvTranscribing = envPhase === "transcribing" || envPhase === "post-processing";
-  const isListening = isEnvRecording || isEnvTranscribing || browserListening;
-
-  const toggleMic = () => {
-    setAssistError(null);
-    if (isEnvRecording) {
-      void envSpeech.stop();
-      return;
-    }
-    if (browserListening && recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {}
-      setBrowserListening(false);
-      return;
-    }
-    // Barge-in: stop G14 playback while user speaks
-    g14VoiceController.stop();
-
-    if (envSpeech.available) {
-      void envSpeech.start();
-      return;
-    }
-
-    const Ctor = getBrowserSpeechRecognitionCtor();
-    if (!Ctor) {
-      setAssistError("当前浏览器不支持直接语音识别，可直接输入或使用系统听写后提交");
-      return;
-    }
-    try {
-      const rec = new Ctor();
-      rec.lang = "zh-CN";
-      rec.interimResults = true;
-      rec.continuous = false;
-      let latest = "";
-      rec.onresult = (ev) => {
-        const parts: string[] = [];
-        for (let i = 0; i < ev.results.length; i += 1) {
-          const item = ev.results[i]?.[0]?.transcript;
-          if (item) parts.push(item);
-        }
-        latest = parts.join("").trim();
-        if (latest) setInputText(latest);
-      };
-      rec.onerror = (ev) => {
-        setBrowserListening(false);
-        if (ev.error && ev.error !== "aborted" && ev.error !== "no-speech") {
-          setAssistError(`语音识别失败：${ev.error}`);
-        }
-      };
-      rec.onend = () => {
-        setBrowserListening(false);
-        recognitionRef.current = null;
-        if (latest) {
-          void submitVoiceAssist(latest);
-        }
-      };
-      recognitionRef.current = rec;
-      setBrowserListening(true);
-      rec.start();
-    } catch (err) {
-      setBrowserListening(false);
-      setAssistError(err instanceof Error ? err.message : "启动浏览器语音识别失败");
-    }
-  };
-
-  const handleSendInstruction = async () => {
-    const text = editedInstruction.trim();
+  const sendInstructionText = async (rawText: string) => {
+    const text = rawText.trim();
     if (!text || sendingInstruction) return;
+    if (!latestContextRef.current.canSendToThread) {
+      setAssistError("当前会话暂不可发送指令");
+      return;
+    }
     setSendingInstruction(true);
     setAssistError(null);
     try {
-      await onSendInstruction(text);
+      await latestContextRef.current.onSendInstruction(text);
       setLastResult(null);
       setEditedInstruction("");
       setLastTranscript(null);
+      setStreamingReply("");
+      setStatusNotice("指令已发送给当前会话");
     } catch (err) {
       setAssistError(err instanceof Error ? err.message : "发送指令失败");
     } finally {
@@ -265,10 +189,238 @@ export function CompanionVoiceBar({
     }
   };
 
+  const executeLiveTurn = async (
+    input: { readonly audioBase64?: string; readonly transcript?: string },
+    overrideMode?: CompanionVoiceAssistMode,
+  ) => {
+    if (submittingRef.current) return;
+    const textInput = input.transcript?.trim();
+    if (!input.audioBase64 && !textInput) return;
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setAssistError(null);
+    setStatusNotice(null);
+    setStreamingReply("");
+    if (textInput) {
+      setLastTranscript(textInput);
+    }
+
+    const ctx = latestContextRef.current;
+    const pendingInstruction =
+      lastResultRef.current?.intent === "command"
+        ? editedInstructionRef.current.trim() || lastResultRef.current.instruction || ""
+        : "";
+
+    let heardTranscript = textInput || "";
+
+    try {
+      const res = await g14VoiceController.runLiveTurn(
+        {
+          ...(input.audioBase64 ? { audioBase64: input.audioBase64 } : {}),
+          ...(textInput ? { transcript: textInput } : {}),
+          mode: overrideMode ?? modeRef.current,
+          listenMode: listenModeRef.current,
+          ...(ctx.threadTitle ? { threadTitle: ctx.threadTitle } : {}),
+          ...(ctx.projectTitle ? { projectTitle: ctx.projectTitle } : {}),
+          ...(ctx.pendingRequestSummary ? { pendingRequest: ctx.pendingRequestSummary } : {}),
+          ...(pendingInstruction ? { pendingInstruction } : {}),
+          messages: ctx.recentSessionMessages,
+          history: voiceHistoryRef.current.slice(-8),
+        },
+        {
+          onTranscript: (text) => {
+            heardTranscript = text;
+            setLastTranscript(text);
+            setInputText("");
+          },
+          onIgnored: (reason) => {
+            if (reason === "voiceprint_mismatch") {
+              setStatusNotice("声纹未匹配，已忽略本次语音");
+            }
+          },
+          onConfirmCommand: (action) => {
+            if (action === "send" && pendingInstruction) {
+              void sendInstructionText(pendingInstruction);
+            } else if (action === "cancel") {
+              setLastResult(null);
+              setEditedInstruction("");
+              setStatusNotice("已取消待发送指令");
+            }
+          },
+          onSpeechDelta: (delta) => {
+            setStreamingReply((prev) => prev + delta);
+          },
+        },
+      );
+
+      if (res) {
+        setLastResult(res);
+        setStreamingReply(res.spokenReply);
+        setInputText("");
+        if (res.intent === "command" && res.instruction) {
+          setEditedInstruction(res.instruction);
+        } else {
+          setEditedInstruction("");
+        }
+        if (heardTranscript) {
+          voiceHistoryRef.current = [
+            ...voiceHistoryRef.current.slice(-6),
+            { role: "user", text: heardTranscript },
+            { role: "assistant", text: res.spokenReply },
+          ];
+        }
+      }
+    } catch (err) {
+      setAssistError(err instanceof Error ? err.message : "语音助手处理失败");
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const stopLiveSession = () => {
+    liveActiveRef.current = false;
+    setLiveActive(false);
+    setHearing(false);
+    setMicMuted(false);
+    setOpeningInFlight(false);
+    setMicLevel(0);
+    captureRef.current?.dispose();
+    captureRef.current = null;
+    g14VoiceController.stop();
+  };
+
+  const startLiveSession = async () => {
+    setAssistError(null);
+    setStatusNotice(null);
+    setExpanded(true);
+    g14VoiceController.stop();
+
+    const capture = new LiveMicVadCapture({
+      getListenMode: () => listenModeRef.current,
+      isAssistantSpeaking: () => g14VoiceController.isSpeaking(),
+      isBusy: () => submittingRef.current,
+      onLevel: (level) => setMicLevel(level),
+      onHearingChange: (next) => setHearing(next),
+      onBargeIn: () => {
+        setOpeningInFlight(false);
+        g14VoiceController.stop();
+      },
+      onUtterance: (pcm16k) => {
+        if (!liveActiveRef.current) return;
+        const audioBase64 = encodeInt16PcmToBase64(pcm16k);
+        if (!audioBase64) return;
+        void executeLiveTurn({ audioBase64 });
+      },
+    });
+
+    try {
+      await capture.start();
+    } catch (err) {
+      capture.dispose();
+      setAssistError(err instanceof Error ? err.message : "无法开启麦克风，请检查浏览器权限");
+      return;
+    }
+
+    captureRef.current = capture;
+    liveActiveRef.current = true;
+    setLiveActive(true);
+    setMicMuted(false);
+    setHearing(false);
+
+    if (!voice.catalog && !voice.catalogLoading) {
+      void g14VoiceController.loadCatalog();
+    }
+
+    // Play configured opening (cached greet or streaming gpt-6-luna brief)
+    if (voice.openingMode !== "off") {
+      setOpeningInFlight(true);
+      const ctx = latestContextRef.current;
+      void g14VoiceController
+        .playOpening({
+          ...(ctx.threadTitle ? { threadTitle: ctx.threadTitle } : {}),
+          ...(ctx.projectTitle ? { projectTitle: ctx.projectTitle } : {}),
+          ...(ctx.pendingRequestSummary ? { pendingRequest: ctx.pendingRequestSummary } : {}),
+          messages: ctx.recentSessionMessages,
+        })
+        .then((spoken) => {
+          if (spoken && liveActiveRef.current) {
+            setStatusNotice(spoken);
+          }
+        })
+        .finally(() => {
+          setOpeningInFlight(false);
+        });
+    }
+  };
+
+  const handleToggleLive = () => {
+    if (liveActiveRef.current) {
+      stopLiveSession();
+    } else {
+      void startLiveSession();
+    }
+  };
+
+  const handleToggleMute = () => {
+    const next = !micMuted;
+    setMicMuted(next);
+    captureRef.current?.setMuted(next);
+  };
+
+  const handleManualTalkAction = () => {
+    const capture = captureRef.current;
+    if (!capture) return;
+    if (hearing) {
+      capture.flushNow();
+    } else {
+      g14VoiceController.stop();
+      setOpeningInFlight(false);
+      capture.startManualTurn();
+    }
+  };
+
+  const handleVoiceChange = (nextVoiceId: string) => {
+    void g14VoiceController.setSelectedVoice(nextVoiceId);
+    if (voice.openingMode !== "off" && !hearing && !submitting) {
+      void g14VoiceController.playGreeting(nextVoiceId).then((spoken) => {
+        if (spoken) setStatusNotice(spoken);
+      });
+    }
+  };
+
   const isSpeakingOrBusy =
     voice.status === "summarizing" ||
     voice.status === "synthesizing" ||
     voice.status === "speaking";
+
+  const livePhase: LiveUiPhase = !liveActive
+    ? "idle"
+    : openingInFlight
+      ? "opening"
+      : hearing
+        ? "hearing"
+        : submitting && voice.status !== "speaking"
+          ? "thinking"
+          : voice.status === "speaking" || voice.status === "synthesizing"
+            ? "speaking"
+            : "listening";
+
+  const livePhaseLabel: Record<LiveUiPhase, string> = {
+    idle: "",
+    opening: "开场播报中",
+    listening: micMuted
+      ? "已静音"
+      : voice.listenMode === "manual"
+        ? "等待按键说话"
+        : voice.listenMode === "verified"
+          ? "声纹聆听中"
+          : "聆听中",
+    hearing: "正在收音",
+    thinking: "识别与思考中",
+    speaking: "播报中，可随时开口打断",
+  };
 
   return (
     <div className="mb-1.5">
@@ -281,7 +433,9 @@ export function CompanionVoiceBar({
           >
             <AudioLinesIcon className="size-3.5 text-primary" />
             <span>G14 语音助手</span>
-            {voice.catalog?.online ? (
+            {liveActive ? (
+              <span className="size-1.5 animate-pulse rounded-full bg-destructive" />
+            ) : voice.catalog?.online ? (
               <span className="size-1.5 rounded-full bg-success" />
             ) : null}
             {expanded ? (
@@ -308,7 +462,16 @@ export function CompanionVoiceBar({
             <span>自动播报{voice.autoSpeak ? "：开" : ""}</span>
           </button>
 
-          {isSpeakingOrBusy ? (
+          {liveActive && !expanded ? (
+            <button
+              type="button"
+              onClick={stopLiveSession}
+              className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive"
+            >
+              <PhoneOffIcon className="size-3" />
+              <span>{livePhaseLabel[livePhase]}</span>
+            </button>
+          ) : isSpeakingOrBusy ? (
             <button
               type="button"
               onClick={() => g14VoiceController.stop()}
@@ -324,7 +487,7 @@ export function CompanionVoiceBar({
                   ? "停止播报"
                   : voice.status === "summarizing"
                     ? "摘要中…"
-                    : "G14 合成中…"}
+                    : "合成中…"}
               </span>
             </button>
           ) : null}
@@ -347,7 +510,7 @@ export function CompanionVoiceBar({
               {voice.catalog ? (
                 <span className="text-muted-foreground">
                   {voice.catalog.online
-                    ? `在线 · ${voice.catalog.voices.length} 声线`
+                    ? `在线，${voice.catalog.voices.length} 声线`
                     : `离线 (${voice.catalog.status})`}
                 </span>
               ) : voice.catalogLoading ? (
@@ -357,7 +520,7 @@ export function CompanionVoiceBar({
                 <select
                   aria-label="选择 G14 语音声线"
                   value={voice.selectedVoice}
-                  onChange={(e) => void g14VoiceController.setSelectedVoice(e.target.value)}
+                  onChange={(e) => handleVoiceChange(e.target.value)}
                   className="max-w-44 rounded-md border border-border bg-background px-2 py-0.5 text-xs text-foreground"
                 >
                   {voice.catalog.voices.map((v) => (
@@ -401,31 +564,141 @@ export function CompanionVoiceBar({
             </div>
           </div>
 
+          {/* Opening & listen mode controls */}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1">
+                <span>开场白</span>
+                {(
+                  [
+                    { id: "greet", label: "问候" },
+                    { id: "brief", label: "速报" },
+                    { id: "off", label: "关闭" },
+                  ] as const satisfies ReadonlyArray<{
+                    id: CompanionVoiceOpeningMode;
+                    label: string;
+                  }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => g14VoiceController.setOpeningMode(item.id)}
+                    className={
+                      voice.openingMode === item.id
+                        ? "rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary"
+                        : "rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+                    }
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1">
+                <span>收音</span>
+                {(
+                  [
+                    { id: "auto", label: "免提" },
+                    { id: "verified", label: "声纹" },
+                    { id: "manual", label: "手动" },
+                  ] as const satisfies ReadonlyArray<{
+                    id: CompanionVoiceListenMode;
+                    label: string;
+                  }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => g14VoiceController.setListenMode(item.id)}
+                    className={
+                      voice.listenMode === item.id
+                        ? "rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary"
+                        : "rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+                    }
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {liveActive ? (
+              <div className="inline-flex items-center gap-2 text-xs text-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={
+                      livePhase === "hearing"
+                        ? "size-2 animate-pulse rounded-full bg-destructive"
+                        : livePhase === "speaking" || livePhase === "opening"
+                          ? "size-2 animate-pulse rounded-full bg-primary"
+                          : "size-2 rounded-full bg-success"
+                    }
+                  />
+                  <span>{livePhaseLabel[livePhase]}</span>
+                </span>
+                {!micMuted ? (
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-1.5 w-12 overflow-hidden rounded-full bg-muted"
+                  >
+                    <span
+                      className="h-full bg-primary transition-[width] duration-75"
+                      style={{ width: `${Math.round(micLevel * 100)}%` }}
+                    />
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
           {/* Voice talk + text input row */}
-          <div className="mt-2.5 flex items-center gap-2">
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
-              variant={isListening ? "destructive" : "default"}
-              onClick={toggleMic}
-              disabled={submitting || isEnvTranscribing}
+              variant={liveActive ? "destructive" : "default"}
+              onClick={handleToggleLive}
               className="shrink-0"
             >
-              {isEnvTranscribing ? (
-                <Loader2Icon className="size-3.5 animate-spin" />
-              ) : isListening ? (
-                <MicOffIcon className="size-3.5" />
+              {liveActive ? (
+                <PhoneOffIcon className="size-3.5" />
               ) : (
                 <MicIcon className="size-3.5" />
               )}
-              <span>
-                {isEnvTranscribing
-                  ? "转写中…"
-                  : isListening
-                    ? "结束说话"
-                    : "语音对话"}
-              </span>
+              <span>{liveActive ? "结束对话" : "语音对话"}</span>
             </Button>
+
+            {liveActive ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={micMuted ? "secondary" : "outline"}
+                  onClick={handleToggleMute}
+                  className="shrink-0"
+                >
+                  {micMuted ? (
+                    <MicOffIcon className="size-3.5" />
+                  ) : (
+                    <MicIcon className="size-3.5" />
+                  )}
+                  <span>{micMuted ? "取消静音" : "静音"}</span>
+                </Button>
+
+                {voice.listenMode === "manual" || hearing ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={hearing ? "default" : "outline"}
+                    onClick={handleManualTalkAction}
+                    disabled={micMuted || submitting}
+                    className="shrink-0"
+                  >
+                    <span>{hearing ? "说完发送" : "开始说话"}</span>
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
 
             <input
               type="text"
@@ -434,7 +707,7 @@ export function CompanionVoiceBar({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  void submitVoiceAssist(inputText);
+                  void executeLiveTurn({ transcript: inputText });
                 }
               }}
               placeholder={
@@ -444,7 +717,7 @@ export function CompanionVoiceBar({
                     ? "询问当前会话进度、改动或报错…"
                     : "直接说话提问，或下达编程指令…"
               }
-              className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-inset focus:ring-ring"
+              className="min-w-40 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-inset focus:ring-ring"
             />
 
             <Button
@@ -452,21 +725,35 @@ export function CompanionVoiceBar({
               size="sm"
               variant="outline"
               disabled={submitting || !inputText.trim()}
-              onClick={() => void submitVoiceAssist(inputText)}
+              onClick={() => void executeLiveTurn({ transcript: inputText })}
               className="shrink-0"
             >
               {submitting ? <Loader2Icon className="size-3.5 animate-spin" /> : "发送"}
             </Button>
           </div>
 
-          {assistError || voice.error || envSpeech.state.error ? (
-            <p className="mt-2 text-xs text-destructive">
-              {assistError || voice.error || envSpeech.state.error}
-            </p>
+          {assistError || voice.error ? (
+            <p className="mt-2 text-xs text-destructive">{assistError || voice.error}</p>
+          ) : statusNotice ? (
+            <p className="mt-2 text-xs text-muted-foreground">{statusNotice}</p>
+          ) : null}
+
+          {/* Streaming reply preview before final result settles */}
+          {submitting && (lastTranscript || streamingReply) ? (
+            <div className="mt-2.5 rounded-lg border border-border/70 bg-muted/30 p-2.5 text-xs">
+              {lastTranscript ? (
+                <p className="text-muted-foreground">听写：{lastTranscript}</p>
+              ) : null}
+              {streamingReply ? (
+                <p className="mt-1 leading-relaxed text-foreground">{streamingReply}</p>
+              ) : (
+                <p className="mt-1 text-muted-foreground">正在生成回复…</p>
+              )}
+            </div>
           ) : null}
 
           {/* Q&A response card */}
-          {lastResult && lastResult.intent === "qa" ? (
+          {!submitting && lastResult && lastResult.intent === "qa" ? (
             <div className="mt-2.5 rounded-lg border border-border/70 bg-muted/40 p-2.5 text-xs">
               {lastTranscript ? (
                 <p className="text-muted-foreground">问：{lastTranscript}</p>
@@ -484,7 +771,7 @@ export function CompanionVoiceBar({
                   }
                 >
                   <Volume2Icon className="mr-1 size-3" />
-                  G14 重播
+                  重播
                 </Button>
                 <Button
                   type="button"
@@ -493,6 +780,7 @@ export function CompanionVoiceBar({
                   onClick={() => {
                     setLastResult(null);
                     setLastTranscript(null);
+                    setStreamingReply("");
                   }}
                 >
                   关闭
@@ -501,11 +789,13 @@ export function CompanionVoiceBar({
             </div>
           ) : null}
 
-          {/* Editable Voice Instruction Card (matching HAPI VoiceInstructionCard) */}
-          {lastResult && lastResult.intent === "command" ? (
+          {/* Editable Voice Instruction Card */}
+          {!submitting && lastResult && lastResult.intent === "command" ? (
             <div className="mt-2.5 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-primary">语音指令已就绪（可编辑后发送）</span>
+                <span className="font-medium text-primary">
+                  语音指令已就绪（{liveActive ? "说「发吧」可确认，或编辑后发送" : "可编辑后发送"}）
+                </span>
                 {lastResult.spokenReply ? (
                   <button
                     type="button"
@@ -556,7 +846,7 @@ export function CompanionVoiceBar({
                   type="button"
                   size="xs"
                   disabled={!canSendToThread || !editedInstruction.trim() || sendingInstruction}
-                  onClick={() => void handleSendInstruction()}
+                  onClick={() => void sendInstructionText(editedInstruction)}
                 >
                   {sendingInstruction ? (
                     <Loader2Icon className="size-3 animate-spin" />

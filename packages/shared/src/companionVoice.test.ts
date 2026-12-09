@@ -3,6 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { DEFAULT_COMPANION_PUBLIC_ORIGIN } from "./companionSubscriptions.ts";
 import {
   cleanTextForVoiceSpeech,
+  computePcmRms,
+  downsampleFloat32ToPcm16,
+  encodeInt16PcmToBase64,
   resolveCompanionVoiceApiUrl,
   resolveHybridTtsOrder,
   selectRecentVoiceSessionMessages,
@@ -130,5 +133,30 @@ describe("companionVoice", () => {
         localModelInstalled: true,
       }),
     ).toEqual(["remote"]);
+  });
+
+  it("resolves live-turn, opening, greeting, and transcribe endpoints and encodes 16kHz PCM cleanly", () => {
+    expect(resolveCompanionVoiceApiUrl("live-turn", null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/live-turn`,
+    );
+    expect(resolveCompanionVoiceApiUrl("opening", null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/opening`,
+    );
+    expect(resolveCompanionVoiceApiUrl("greeting", null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/greeting`,
+    );
+    expect(resolveCompanionVoiceApiUrl("transcribe", null, null)).toBe(
+      `${DEFAULT_COMPANION_PUBLIC_ORIGIN}/_portal/api/voice/transcribe`,
+    );
+
+    const input48k = new Float32Array([0.5, 0.5, 0.5, -1, -1, -1]);
+    expect(computePcmRms(input48k)).toBeGreaterThan(0.7);
+    const down16k = downsampleFloat32ToPcm16(input48k, 48000, 16000);
+    expect(down16k.length).toBe(2);
+    expect(down16k[0]).toBeGreaterThan(16000);
+    expect(down16k[1]).toBe(-32768);
+
+    const b64 = encodeInt16PcmToBase64(new Int16Array([0x0102, -1]));
+    expect(Buffer.from(b64, "base64")).toEqual(Buffer.from([0x02, 0x01, 0xff, 0xff]));
   });
 });
