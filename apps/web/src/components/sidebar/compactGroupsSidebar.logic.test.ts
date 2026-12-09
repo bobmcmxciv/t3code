@@ -2,12 +2,14 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { UNASSIGNED_GROUP_PROJECT_ID } from "../../lib/unassignedGroupDraft";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
   buildCompactRecentSlice,
   groupAllThreadsIntoCompactGroups,
   RECENT_THREADS_DEFAULT_LIMIT,
   RECENT_THREADS_MAX_LIMIT,
+  resolveCompactNewThreadTarget,
   resolveMinimalSidebarIndicator,
   selectThreadsInProjectGroup,
 } from "./compactGroupsSidebar.logic";
@@ -228,5 +230,152 @@ describe("compactGroupsSidebar.logic", () => {
     const t2 = makeThread("b1", "p2", "2026-11-28T01:00:00.000Z");
     const selected = selectThreadsInProjectGroup(g1, [t1, t2, t1]);
     expect(selected.map((t) => t.id)).toEqual(["a1"]);
+  });
+
+  describe("resolveCompactNewThreadTarget", () => {
+    const env1 = EnvironmentId.make("env-1");
+    const env2 = EnvironmentId.make("env-2");
+    const projectA = {
+      environmentId: env1,
+      id: ProjectId.make("proj-a"),
+      workspaceRoot: "/work/a",
+    };
+    const projectAEnv2 = {
+      environmentId: env2,
+      id: ProjectId.make("proj-a-2"),
+      workspaceRoot: "/work/a",
+    };
+    const projectB = {
+      environmentId: env1,
+      id: ProjectId.make("proj-b"),
+      workspaceRoot: "/work/b",
+    };
+    const scratchProject = {
+      environmentId: env1,
+      id: ProjectId.make("scratch-1"),
+      workspaceRoot: "/scratch",
+    };
+    const sharedGroupA = {
+      memberProjectRefs: [
+        { environmentId: env1, projectId: projectA.id },
+        { environmentId: env2, projectId: projectAEnv2.id },
+      ],
+    };
+    const groupB = {
+      memberProjectRefs: [{ environmentId: env1, projectId: projectB.id }],
+    };
+
+    it("starts directly in the open thread's project even when a scratch root is available", () => {
+      expect(
+        resolveCompactNewThreadTarget({
+          activeThread: { environmentId: env1, projectId: projectB.id },
+          activeDraftThread: null,
+          projects: [projectA, projectB, scratchProject],
+          projectGroups: [sharedGroupA, groupB],
+          environmentScopeId: null,
+          preferredEnvironmentId: env1,
+          scratchWorkspaceRootFor: () => "/scratch",
+          fallbackScratchEnvironmentId: env1,
+        }),
+      ).toEqual({
+        kind: "project",
+        projectRef: { environmentId: env1, projectId: projectB.id },
+      });
+    });
+
+    it("starts directly in the active draft's project when viewing a project-bound draft", () => {
+      expect(
+        resolveCompactNewThreadTarget({
+          activeThread: null,
+          activeDraftThread: { environmentId: env1, projectId: projectA.id },
+          projects: [projectA, projectB],
+          projectGroups: [sharedGroupA, groupB],
+          environmentScopeId: env1,
+          preferredEnvironmentId: env1,
+          scratchWorkspaceRootFor: () => null,
+          fallbackScratchEnvironmentId: null,
+        }),
+      ).toEqual({
+        kind: "project",
+        projectRef: { environmentId: env1, projectId: projectA.id },
+      });
+    });
+
+    it("maps to the sibling checkout when scoped to another machine that has the same project group", () => {
+      expect(
+        resolveCompactNewThreadTarget({
+          activeThread: { environmentId: env1, projectId: projectA.id },
+          activeDraftThread: null,
+          projects: [projectA, projectAEnv2, projectB],
+          projectGroups: [sharedGroupA, groupB],
+          environmentScopeId: env2,
+          preferredEnvironmentId: env2,
+          scratchWorkspaceRootFor: () => "/scratch",
+          fallbackScratchEnvironmentId: env1,
+        }),
+      ).toEqual({
+        kind: "project",
+        projectRef: { environmentId: env2, projectId: projectAEnv2.id },
+      });
+    });
+
+    it("falls back to the scoped machine when the open thread's project does not exist on that machine", () => {
+      expect(
+        resolveCompactNewThreadTarget({
+          activeThread: { environmentId: env1, projectId: projectB.id },
+          activeDraftThread: null,
+          projects: [projectA, projectAEnv2, projectB],
+          projectGroups: [sharedGroupA, groupB],
+          environmentScopeId: env2,
+          preferredEnvironmentId: env2,
+          scratchWorkspaceRootFor: (envId) => (envId === env2 ? "/scratch-2" : "/scratch"),
+          fallbackScratchEnvironmentId: env1,
+        }),
+      ).toEqual({
+        kind: "scratch",
+        environmentId: env2,
+      });
+    });
+
+    it("falls back to scratch, unassigned, or picker when viewing a scratch/unassigned thread or no thread", () => {
+      expect(
+        resolveCompactNewThreadTarget({
+          activeThread: { environmentId: env1, projectId: scratchProject.id },
+          activeDraftThread: null,
+          projects: [projectA, scratchProject],
+          projectGroups: [sharedGroupA],
+          environmentScopeId: null,
+          preferredEnvironmentId: env1,
+          scratchWorkspaceRootFor: () => "/scratch",
+          fallbackScratchEnvironmentId: env1,
+        }),
+      ).toEqual({ kind: "scratch", environmentId: env1 });
+
+      expect(
+        resolveCompactNewThreadTarget({
+          activeThread: null,
+          activeDraftThread: { environmentId: env1, projectId: UNASSIGNED_GROUP_PROJECT_ID },
+          projects: [projectA],
+          projectGroups: [sharedGroupA],
+          environmentScopeId: null,
+          preferredEnvironmentId: env1,
+          scratchWorkspaceRootFor: () => null,
+          fallbackScratchEnvironmentId: null,
+        }),
+      ).toEqual({ kind: "unassigned", environmentId: env1 });
+
+      expect(
+        resolveCompactNewThreadTarget({
+          activeThread: null,
+          activeDraftThread: null,
+          projects: [projectA],
+          projectGroups: [sharedGroupA],
+          environmentScopeId: null,
+          preferredEnvironmentId: null,
+          scratchWorkspaceRootFor: () => null,
+          fallbackScratchEnvironmentId: null,
+        }),
+      ).toEqual({ kind: "picker" });
+    });
   });
 });

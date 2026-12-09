@@ -1,7 +1,14 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { getThreadSortTimestamp } from "@t3tools/client-runtime/state/thread-sort";
+import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@t3tools/contracts";
 
+import { isUnassignedGroupProjectId } from "../../lib/unassignedGroupDraft";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import type { SidebarThreadStatus } from "../Sidebar.logic";
 
@@ -171,4 +178,94 @@ export function selectThreadsInProjectGroup<T extends EnvironmentThreadShell>(
     matched.push(thread);
   }
   return matched;
+}
+
+export type CompactNewThreadTarget =
+  | { readonly kind: "project"; readonly projectRef: ScopedProjectRef }
+  | { readonly kind: "scratch"; readonly environmentId: EnvironmentId }
+  | { readonly kind: "unassigned"; readonly environmentId: EnvironmentId }
+  | { readonly kind: "picker" };
+
+interface CompactNewThreadProjectLike {
+  readonly environmentId: EnvironmentId;
+  readonly id: ProjectId;
+  readonly workspaceRoot: string;
+  readonly isScratch?: true;
+}
+
+interface CompactNewThreadViewedLike {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+}
+
+/**
+ * Resolves where the compact sidebar's "New thread" button should start a draft:
+ * when viewing an open thread or draft in a real project, start directly in that
+ * same project directory (or its sibling on `environmentScopeId` when scoped to
+ * another machine). Otherwise fall back to a scratch/unassigned draft or picker.
+ */
+export function resolveCompactNewThreadTarget(input: {
+  readonly activeThread: CompactNewThreadViewedLike | null | undefined;
+  readonly activeDraftThread: CompactNewThreadViewedLike | null | undefined;
+  readonly projects: readonly CompactNewThreadProjectLike[];
+  readonly projectGroups: ReadonlyArray<Pick<SidebarProjectSnapshot, "memberProjectRefs">>;
+  readonly environmentScopeId: EnvironmentId | null;
+  readonly preferredEnvironmentId: EnvironmentId | null;
+  readonly scratchWorkspaceRootFor: (environmentId: EnvironmentId) => string | null;
+  readonly fallbackScratchEnvironmentId: EnvironmentId | null;
+}): CompactNewThreadTarget {
+  const isRealProject = (project: CompactNewThreadProjectLike): boolean =>
+    !isUnassignedGroupProjectId(project.id) &&
+    !isScratchProject(project, input.scratchWorkspaceRootFor(project.environmentId));
+
+  const findProject = (environmentId: EnvironmentId, projectId: ProjectId) =>
+    input.projects.find(
+      (candidate) => candidate.environmentId === environmentId && candidate.id === projectId,
+    );
+
+  const viewed = input.activeThread ?? input.activeDraftThread ?? null;
+  if (viewed !== null && !isUnassignedGroupProjectId(viewed.projectId)) {
+    const viewedProject = findProject(viewed.environmentId, viewed.projectId);
+    if (viewedProject !== undefined && isRealProject(viewedProject)) {
+      if (
+        input.environmentScopeId === null ||
+        viewedProject.environmentId === input.environmentScopeId
+      ) {
+        return {
+          kind: "project",
+          projectRef: scopeProjectRef(viewedProject.environmentId, viewedProject.id),
+        };
+      }
+      const viewedGroup = input.projectGroups.find((group) =>
+        group.memberProjectRefs.some(
+          (ref) =>
+            ref.environmentId === viewedProject.environmentId && ref.projectId === viewedProject.id,
+        ),
+      );
+      const scopedSibling = viewedGroup?.memberProjectRefs
+        .filter((ref) => ref.environmentId === input.environmentScopeId)
+        .map((ref) => findProject(ref.environmentId, ref.projectId))
+        .find(
+          (project): project is CompactNewThreadProjectLike =>
+            project !== undefined && isRealProject(project),
+        );
+      if (scopedSibling !== undefined) {
+        return {
+          kind: "project",
+          projectRef: scopeProjectRef(scopedSibling.environmentId, scopedSibling.id),
+        };
+      }
+    }
+  }
+
+  if (input.preferredEnvironmentId !== null) {
+    if (input.scratchWorkspaceRootFor(input.preferredEnvironmentId) !== null) {
+      return { kind: "scratch", environmentId: input.preferredEnvironmentId };
+    }
+    return { kind: "unassigned", environmentId: input.preferredEnvironmentId };
+  }
+  if (input.fallbackScratchEnvironmentId !== null) {
+    return { kind: "scratch", environmentId: input.fallbackScratchEnvironmentId };
+  }
+  return { kind: "picker" };
 }

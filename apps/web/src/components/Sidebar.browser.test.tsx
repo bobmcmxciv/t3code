@@ -64,6 +64,7 @@ import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { readLocalApi } from "../localApi";
+import { UNASSIGNED_GROUP_PROJECT_ID } from "../lib/unassignedGroupDraft";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
@@ -166,6 +167,116 @@ describe("sidebar header new thread", () => {
       expect(openCommandPalette).not.toHaveBeenCalled();
       expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef);
     }
+  });
+
+  it("starts directly in the open thread's project from compact sidebar New thread", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: false,
+      compactGroupsSidebarEnabled: true,
+    });
+    const activeProject = project("active");
+    const idleProject = project("idle");
+    const openThread = makeThreadFixture({
+      environmentId: idleProject.environmentId,
+      id: ThreadId.make("open-idle-thread"),
+      projectId: idleProject.id,
+      title: "Idle work",
+    });
+    const threadRef = scopeThreadRef(idleProject.environmentId, openThread.id);
+    const startThread = vi.fn().mockResolvedValue(null);
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(idleProject.environmentId);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([idleProject.environmentId]);
+    vi.mocked(useProjects).mockReturnValue([activeProject, idleProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([openThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          idleProject.environmentId,
+          {
+            scratchWorkspaceRoot: "/scratch",
+            shellThreadFamilies: false,
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: openThread,
+      defaultProjectRef: scopeProjectRef(activeProject.environmentId, activeProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: startThread,
+      routeDraftId: null,
+      routeThreadRef: threadRef,
+    });
+    vi.mocked(openCommandPalette).mockClear();
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByTestId("sidebar-new-thread-btn"));
+
+    expect(openCommandPalette).not.toHaveBeenCalled();
+    expect(startThread).toHaveBeenCalledExactlyOnceWith(
+      scopeProjectRef(idleProject.environmentId, idleProject.id),
+    );
+  });
+
+  it("falls back to an unassigned draft from compact sidebar New thread when no thread is open and no scratch root exists", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: false,
+      compactGroupsSidebarEnabled: true,
+    });
+    const activeProject = project("active");
+    const startThread = vi.fn().mockResolvedValue(null);
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(activeProject.environmentId);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([activeProject.environmentId]);
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          activeProject.environmentId,
+          {
+            scratchWorkspaceRoot: null,
+            shellThreadFamilies: false,
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: scopeProjectRef(activeProject.environmentId, activeProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: startThread,
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    vi.mocked(openCommandPalette).mockClear();
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByTestId("sidebar-new-thread-btn"));
+
+    expect(openCommandPalette).not.toHaveBeenCalled();
+    expect(startThread).toHaveBeenCalledExactlyOnceWith(
+      scopeProjectRef(activeProject.environmentId, UNASSIGNED_GROUP_PROJECT_ID),
+    );
   });
 });
 

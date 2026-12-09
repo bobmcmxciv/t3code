@@ -759,15 +759,11 @@ function useCompanionSubscriptions(refreshKey: number): readonly CompanionSubscr
       (import.meta.env.VITE_COMPANION_ORIGIN as string | undefined) ?? null,
     );
     if (!baseUrl) return;
-    let credentials: RequestCredentials = "omit";
-    try {
-      if (currentOrigin && new URL(baseUrl).origin === currentOrigin) {
-        credentials = "include";
-      }
-    } catch {}
     const url = `${baseUrl}?_r=${refreshKey}`;
     const controller = new AbortController();
-    void fetch(url, { credentials, signal: controller.signal })
+    // Always include credentials so cross-origin clients (Desktop app t3code://app, local web)
+    // send the Companion session cookie (`t3_gw_session`, SameSite=None; Secure) to the ECS Hub.
+    void fetch(url, { credentials: "include", signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { subscriptions?: CompanionSubscriptionCard[] } | null) => {
         if (data && Array.isArray(data.subscriptions)) {

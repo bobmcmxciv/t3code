@@ -311,6 +311,7 @@ import {
 import {
   buildCompactRecentSlice,
   groupAllThreadsIntoCompactGroups,
+  resolveCompactNewThreadTarget,
   selectThreadsInProjectGroup,
 } from "./sidebar/compactGroupsSidebar.logic";
 import {
@@ -3393,21 +3394,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const handleCompactNewThreadClick = () => {
     if (isMobile) setOpenMobile(false);
-    const preferredEnvId = resolveCurrentDeviceEnvironmentId();
-    if (preferredEnvId !== null) {
-      if (scratchWorkspaceRootFor(preferredEnvId) !== null) {
-        void startScratchThread(preferredEnvId);
+    const target = resolveCompactNewThreadTarget({
+      activeThread: newThreadContext.activeThread,
+      activeDraftThread: newThreadContext.activeDraftThread,
+      projects,
+      projectGroups,
+      environmentScopeId,
+      preferredEnvironmentId: resolveCurrentDeviceEnvironmentId(),
+      scratchWorkspaceRootFor,
+      fallbackScratchEnvironmentId: scratchEnvironmentId(null),
+    });
+    switch (target.kind) {
+      case "project":
+        void handleNewThread(target.projectRef);
         return;
-      }
-      void handleNewThread(scopeProjectRef(preferredEnvId, UNASSIGNED_GROUP_PROJECT_ID));
-      return;
+      case "scratch":
+        void startScratchThread(target.environmentId);
+        return;
+      case "unassigned":
+        void handleNewThread(scopeProjectRef(target.environmentId, UNASSIGNED_GROUP_PROJECT_ID));
+        return;
+      case "picker":
+        openCommandPalette({ open: "new-thread-in" });
+        return;
     }
-    const fallbackScratchEnvId = scratchEnvironmentId(null);
-    if (fallbackScratchEnvId !== null) {
-      void startScratchThread(fallbackScratchEnvId);
-      return;
-    }
-    openCommandPalette({ open: "new-thread-in" });
   };
 
   const handleOpenCreateGroupDialog = () => {
@@ -3503,8 +3513,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </button>
                 {compactSearchOpen || isSearchingThreads ? (
                   <SidebarThreadHeader
-                    onNewThread={handleNewThreadClick}
-                    newThreadDisabled={projects.length === 0}
+                    onNewThread={handleCompactNewThreadClick}
+                    newThreadDisabled={
+                      connectedEnvironmentIds.length === 0 && projects.length === 0
+                    }
                     newThreadShortcutLabel={newThreadShortcutLabel}
                     newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
                     showNewThreadInProjectHint={false}
