@@ -700,6 +700,15 @@ export default defineConfig({
           "t3code/no-mobile-uniwind-theme-escape-hatches": ["error", { allowUniwindTheme: true }],
         },
       },
+      {
+        // Standalone zero-dependency client/node scripts outside Effect workspaces.
+        files: ["packaging/companion-node/**"],
+        rules: {
+          "t3code/no-global-process-runtime": "off",
+          "t3code/namespace-node-imports": "off",
+          "t3code/no-low-value-comments": "off",
+        },
+      },
     ],
     options: {
       reportUnusedDisableDirectives: "error",
