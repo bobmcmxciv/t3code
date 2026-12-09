@@ -8,6 +8,7 @@ import {
   groupAllThreadsIntoCompactGroups,
   RECENT_THREADS_DEFAULT_LIMIT,
   RECENT_THREADS_MAX_LIMIT,
+  resolveMinimalSidebarIndicator,
   selectThreadsInProjectGroup,
 } from "./compactGroupsSidebar.logic";
 
@@ -128,6 +129,97 @@ describe("compactGroupsSidebar.logic", () => {
     const buckets = groupAllThreadsIntoCompactGroups([g1, g2], [older, newer, older]);
     expect(buckets[0]?.threads.map((t) => t.id)).toEqual(["a2", "a1"]);
     expect(buckets[1]?.threads).toEqual([]);
+  });
+
+  it("distinguishes running, attention, unread-done, unsettled, snoozed, and settled rows in minimal mode", () => {
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "working",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "settle",
+      }),
+    ).toBe("working");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "preparing",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "unsettle",
+      }),
+    ).toBe("working");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "approval",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "settle",
+      }),
+    ).toBe("approval");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "input",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "settle",
+      }),
+    ).toBe("input");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "failed",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "settle",
+      }),
+    ).toBe("failed");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "waiting",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "settle",
+      }),
+    ).toBe("waiting");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "ready",
+        isUnread: true,
+        isWoke: false,
+        variantAction: "settle",
+      }),
+    ).toBe("done");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "ready",
+        isUnread: false,
+        isWoke: true,
+        variantAction: "settle",
+      }),
+    ).toBe("woke");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "ready",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "settle",
+      }),
+    ).toBe("unsettled");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "ready",
+        isUnread: false,
+        isWoke: false,
+        variantAction: "unsnooze",
+      }),
+    ).toBe("snoozed");
+    expect(
+      resolveMinimalSidebarIndicator({
+        status: "ready",
+        isUnread: true,
+        isWoke: false,
+        variantAction: "unsettle",
+      }),
+    ).toBe("settled");
   });
 
   it("selects unique threads belonging to a project group for batch archiving", () => {

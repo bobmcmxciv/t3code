@@ -3,6 +3,41 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import { getThreadSortTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import type { SidebarThreadStatus } from "../Sidebar.logic";
+
+export type MinimalSidebarIndicatorKind =
+  | "working"
+  | "waiting"
+  | "approval"
+  | "input"
+  | "request"
+  | "limited"
+  | "failed"
+  | "woke"
+  | "done"
+  | "unsettled"
+  | "snoozed"
+  | "settled";
+
+export function resolveMinimalSidebarIndicator(input: {
+  readonly status: SidebarThreadStatus;
+  readonly isUnread: boolean;
+  readonly isWoke: boolean;
+  readonly variantAction: "settle" | "unsettle" | "unsnooze";
+}): MinimalSidebarIndicatorKind {
+  if (input.status === "preparing" || input.status === "working") return "working";
+  if (input.status === "approval") return "approval";
+  if (input.status === "input") return "input";
+  if (input.status === "request") return "request";
+  if (input.status === "limited") return "limited";
+  if (input.status === "failed") return "failed";
+  if (input.status === "waiting") return "waiting";
+  if (input.variantAction === "unsettle") return "settled";
+  if (input.variantAction === "unsnooze") return "snoozed";
+  if (input.isWoke) return "woke";
+  if (input.isUnread) return "done";
+  return "unsettled";
+}
 
 export const RECENT_THREADS_DEFAULT_LIMIT = 5;
 export const RECENT_THREADS_MAX_LIMIT = 20;

@@ -523,7 +523,9 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "interface-view",
     title: msg("Interface view"),
     to: "/settings/appearance",
-    searchTerms: [msg("layout view classic traditional new bobuddy compact recent groups sidebar")],
+    searchTerms: [
+      msg("layout view classic traditional new hapi code compact recent groups sidebar"),
+    ],
   },
   {
     id: "boring-sidebar",

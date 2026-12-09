@@ -158,6 +158,10 @@ import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
 import { IssueGlyph, issueStatePresentation } from "../issue/issuePresentation";
+import {
+  resolveMinimalSidebarIndicator,
+  type MinimalSidebarIndicatorKind,
+} from "./compactGroupsSidebar.logic";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
@@ -650,6 +654,65 @@ const TOP_STATUS_ICONS = {
 function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: string }) {
   const Icon = TOP_STATUS_ICONS[props.icon];
   return <Icon aria-hidden className={cn("shrink-0", props.className)} />;
+}
+
+function MinimalStatusIndicator(props: { kind: MinimalSidebarIndicatorKind; label: string }) {
+  let visual: ReactNode;
+  switch (props.kind) {
+    case "working":
+      visual = (
+        <CircleDashedIcon aria-hidden className="size-3.5 animate-spin text-info-foreground" />
+      );
+      break;
+    case "waiting":
+      visual = <CircleDotDashedIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      break;
+    case "approval":
+      visual = <ShieldQuestionIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      break;
+    case "input":
+      visual = <MessageCircleQuestionIcon aria-hidden className="size-3.5 text-primary" />;
+      break;
+    case "request":
+      visual = <UserRoundIcon aria-hidden className="size-3.5 text-guest-foreground" />;
+      break;
+    case "limited":
+      visual = <CircleAlertIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      break;
+    case "failed":
+      visual = <CircleAlertIcon aria-hidden className="size-3.5 text-error-foreground" />;
+      break;
+    case "woke":
+      visual = <AlarmClockIcon aria-hidden className="size-3.5 text-warning-foreground" />;
+      break;
+    case "done":
+      visual = <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />;
+      break;
+    case "unsettled":
+      visual = <span aria-hidden className="size-2 rounded-full bg-warning" />;
+      break;
+    case "snoozed":
+      visual = <AlarmClockIcon aria-hidden className="size-3.5 text-info-foreground/75" />;
+      break;
+    case "settled":
+      visual = <CircleCheckIcon aria-hidden className="size-3.5 text-muted-foreground/35" />;
+      break;
+  }
+  return (
+    <SharedTooltipTrigger
+      side="right"
+      label={props.label}
+      render={
+        <span
+          data-minimal-status={props.kind}
+          aria-label={props.label}
+          className="live-activity-focus inline-flex size-3.5 shrink-0 items-center justify-center"
+        />
+      }
+    >
+      {visual}
+    </SharedTooltipTrigger>
+  );
 }
 
 type SidebarThreadRowProps = {
@@ -1165,7 +1228,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             : isCardVariant
               ? "border border-sidebar-border/50 bg-sidebar-control-surface/50 text-sidebar-foreground hover:border-sidebar-border/80 hover:bg-sidebar-row-hover"
               : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
-    shouldRecede &&
+    variant !== "minimal" &&
+      shouldRecede &&
       (status === "preparing" || status === "working") &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
@@ -1241,28 +1305,43 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       className={cn(
         "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
-        shouldRecede ? "font-normal" : "font-medium",
+        variant === "minimal"
+          ? variantAction === "settle" || props.isActive
+            ? "font-medium"
+            : "font-normal"
+          : shouldRecede
+            ? "font-normal"
+            : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
-          : variant !== "slim"
+          : variant === "minimal"
             ? cn(
-                titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
-                shouldRecede
-                  ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
-                  : status === "failed" && !isUnread && !isWoke
-                    ? "text-foreground/95"
-                    : "text-foreground",
+                "truncate",
+                props.isActive || variantAction === "settle"
+                  ? "text-foreground"
+                  : variantAction === "unsettle"
+                    ? "text-secondary-label/80 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
+                    : "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground",
               )
-            : cn(
-                "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-                shouldRecede
-                  ? "text-secondary-label"
-                  : props.isActive || isWoke || status === "input" || status === "request"
-                    ? "text-foreground"
-                    : isUnread
-                      ? "text-muted-foreground"
-                      : "text-secondary-label/70",
-              ),
+            : variant !== "slim"
+              ? cn(
+                  titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
+                  shouldRecede
+                    ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
+                    : status === "failed" && !isUnread && !isWoke
+                      ? "text-foreground/95"
+                      : "text-foreground",
+                )
+              : cn(
+                  "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
+                  shouldRecede
+                    ? "text-secondary-label"
+                    : props.isActive || isWoke || status === "input" || status === "request"
+                      ? "text-foreground"
+                      : isUnread
+                        ? "text-muted-foreground"
+                        : "text-secondary-label/70",
+                ),
       )}
       dir={textDirection(thread.title)}
     >
@@ -1738,15 +1817,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       variant === "folder" ||
       multiline ||
       (isMinimal && Boolean(props.navigationParent?.startsWith("folder:")));
-    const minimalLiveDot =
-      isMinimal &&
-      (status === "working" || status === "preparing"
-        ? "bg-info"
-        : status === "waiting"
-          ? "bg-warning"
-          : status === "failed"
-            ? "bg-error"
-            : null);
+    const minimalIndicator = isMinimal
+      ? resolveMinimalSidebarIndicator({ status, isUnread, isWoke, variantAction })
+      : null;
+    const minimalIndicatorLabel =
+      minimalIndicator === null
+        ? ""
+        : minimalIndicator === "settled"
+          ? gt({ context: "thread list section" })`Settled`
+          : minimalIndicator === "snoozed"
+            ? gt({ context: "thread list section" })`Snoozed`
+            : minimalIndicator === "unsettled"
+              ? gt({ context: "thread status: not yet settled" })`Unsettled`
+              : (topStatus?.label ?? gt({ context: "thread status" })`Working`);
     return (
       <li
         data-thread-item={threadKey}
@@ -1814,8 +1897,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : null}
               </span>
             )}
-            {minimalLiveDot ? (
-              <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", minimalLiveDot)} />
+            {minimalIndicator ? (
+              <MinimalStatusIndicator kind={minimalIndicator} label={minimalIndicatorLabel} />
             ) : null}
             {draftIndicator}
             {title}
@@ -1908,20 +1991,67 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   )}
                 </span>
                 {isMinimal ? (
-                  <button
-                    type="button"
-                    aria-label={gt`More thread actions`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      props.onContextMenu(threadRef, { x: rect.left, y: rect.bottom + 4 }, "mouse");
-                    }}
-                    onPointerDown={handleActionPointerDown}
-                    className="pointer-events-none absolute inset-y-0 right-0 -mr-1 inline-flex cursor-pointer items-center justify-center rounded-md bg-transparent px-1.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100"
-                  >
-                    <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
-                  </button>
+                  <span className="pointer-events-none absolute inset-y-0 right-0 -mr-1 inline-flex items-center gap-0.5 opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100">
+                    {props.settlementSupported && variantAction === "settle" ? (
+                      <SharedTooltipTrigger
+                        side="right"
+                        render={
+                          <button
+                            type="button"
+                            aria-label={gt`Settle thread`}
+                            onClick={handleSettleClick}
+                            onPointerDown={handleActionPointerDown}
+                            className="inline-flex cursor-pointer items-center justify-center rounded-md bg-transparent p-1 text-muted-foreground hover:text-foreground"
+                          />
+                        }
+                        label={
+                          <>
+                            <T>Settle thread</T>
+                          </>
+                        }
+                      >
+                        <CircleCheckIcon className="size-3.5" aria-hidden="true" />
+                      </SharedTooltipTrigger>
+                    ) : props.settlementSupported && variantAction === "unsettle" ? (
+                      <SharedTooltipTrigger
+                        side="right"
+                        render={
+                          <button
+                            type="button"
+                            aria-label={gt`Un-settle thread`}
+                            onClick={handleUnsettleClick}
+                            onPointerDown={handleActionPointerDown}
+                            className="inline-flex cursor-pointer items-center justify-center rounded-md bg-transparent p-1 text-muted-foreground hover:text-foreground"
+                          />
+                        }
+                        label={
+                          <>
+                            <T>Un-settle thread</T>
+                          </>
+                        }
+                      >
+                        <Undo2Icon className="size-3.5" aria-hidden="true" />
+                      </SharedTooltipTrigger>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label={gt`More thread actions`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        props.onContextMenu(
+                          threadRef,
+                          { x: rect.left, y: rect.bottom + 4 },
+                          "mouse",
+                        );
+                      }}
+                      onPointerDown={handleActionPointerDown}
+                      className="inline-flex cursor-pointer items-center justify-center rounded-md bg-transparent p-1 text-muted-foreground hover:text-foreground"
+                    >
+                      <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </span>
                 ) : variantAction === "unsnooze" ? (
                   !props.snoozeSupported ? null : (
                     <button

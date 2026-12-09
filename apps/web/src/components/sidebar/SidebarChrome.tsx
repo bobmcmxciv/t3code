@@ -206,7 +206,7 @@ export function SidebarBrandWidthProbe({
       >
         {compactGroupsMode ? (
           <>
-            <BobuddyBrandMark />
+            <CompactBrandMark />
             <div className="w-[calc(2*var(--workspace-titlebar-control-size)+0.5rem)]" />
           </>
         ) : (
@@ -276,8 +276,8 @@ function SidebarBrand({
   const gt = useGT();
   return (
     <Link
-      aria-label={compactGroupsMode ? gt`BOBuddy home` : gt`Hapi Code home`}
-      data-testid={compactGroupsMode ? "sidebar-brand-bobuddy" : undefined}
+      aria-label={gt`Hapi Code home`}
+      data-testid={compactGroupsMode ? "sidebar-brand-compact" : undefined}
       className={cn(
         "relative z-10 hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         compactGroupsMode
@@ -287,16 +287,16 @@ function SidebarBrand({
       )}
       to="/"
     >
-      {compactGroupsMode ? <BobuddyBrandMark /> : <SidebarBrandMark onBackdrop={onBackdrop} />}
+      {compactGroupsMode ? <CompactBrandMark /> : <SidebarBrandMark onBackdrop={onBackdrop} />}
     </Link>
   );
 }
 
-function BobuddyBrandMark() {
+function CompactBrandMark() {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold tracking-tight">
       {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-      <span>{"BOBuddy"}</span>
+      <span>{"Hapi Code"}</span>
       <span className="rounded bg-primary/12 px-1 py-0.5 text-3xs leading-none font-medium text-primary">
         {/* oxlint-disable-next-line t3code/no-untranslated-copy -- release channel tag */}
         {"Beta"}

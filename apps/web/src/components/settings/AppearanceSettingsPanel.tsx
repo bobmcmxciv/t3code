@@ -79,7 +79,7 @@ function environmentIdentificationOptions(
 type InterfaceViewMode = "new" | "classic";
 
 const INTERFACE_VIEW_LABELS: Record<InterfaceViewMode, string | Msg> = {
-  new: msg("New view (BOBuddy)"),
+  new: msg("New view (Hapi Code)"),
   classic: msg("Classic view"),
 };
 
@@ -186,7 +186,7 @@ export function AppearanceSettingsPanel() {
         <SettingsRow
           {...searchableSetting("interface-view")}
           devicePreference
-          description={gt`Switch between the new compact BOBuddy layout and the classic Hapi Code workspace view.`}
+          description={gt`Switch between the new compact Hapi Code layout and the classic workspace view.`}
           resetAction={
             settings.boringSidebarEnabled || !settings.compactGroupsSidebarEnabled ? (
               <SettingResetButton
