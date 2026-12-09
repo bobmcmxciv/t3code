@@ -14,6 +14,7 @@ export const MessageCopyButton = memo(function MessageCopyButton({
   label: labelProp,
   icon: Icon = CopyIcon,
   extraFlavors,
+  resolvePayload,
   size = "xs",
   variant = "outline",
   className,
@@ -22,6 +23,10 @@ export const MessageCopyButton = memo(function MessageCopyButton({
   label?: string;
   icon?: LucideIcon;
   extraFlavors?: Readonly<Record<string, string>>;
+  resolvePayload?: () => {
+    readonly text: string;
+    readonly extraFlavors?: Readonly<Record<string, string>>;
+  };
   size?: "xs" | "icon-xs";
   variant?: "outline" | "ghost";
   className?: string;
@@ -41,7 +46,14 @@ export const MessageCopyButton = memo(function MessageCopyButton({
         <Button
           aria-label={label}
           disabled={isCopied}
-          onClick={() => copyToClipboard(text)}
+          onClick={() => {
+            if (resolvePayload) {
+              const resolved = resolvePayload();
+              copyToClipboard(resolved.text, undefined, resolved.extraFlavors);
+              return;
+            }
+            copyToClipboard(text);
+          }}
           ref={ref}
           type="button"
           size={size}

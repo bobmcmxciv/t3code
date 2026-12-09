@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { markdownTree, wordsHast } from "./markdown/wordsHast";
 import {
   chatMarkdownClipboardPayload,
+  chatMarkdownFormattedClipboardPayload,
   restorePastedMarkdownLinks,
   serializeRenderedMarkdownFragment,
   serializeTableElementToCsv,
@@ -254,5 +255,55 @@ describe("copying rendered Markdown details", () => {
     expect(summary?.type === "element" && summary.children).toEqual([
       expect.objectContaining({ type: "text", value: "Literal <em>example</em> & more" }),
     ]);
+  });
+});
+
+describe("formatted Markdown selection clipboard payload", () => {
+  it("copies rendered bullet lists with bold, file chips, and inline code without raw Markdown syntax", () => {
+    const container = document.createElement("div");
+    container.innerHTML =
+      '<ul><li><strong>运行目录与数据目录</strong>：应用代码位于 ECS <button type="button" class="chat-markdown-file-link" data-markdown-copy="`/opt/eco-audit`">eco-audit · opt</button>（已安装 <code>pdfjs-dist@6.3.289</code>）。</li></ul>';
+    const range = document.createRange();
+    range.selectNodeContents(container);
+    const selection = window.getSelection()!;
+    document.body.append(container);
+    try {
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const payload = chatMarkdownFormattedClipboardPayload(selection);
+      expect(payload?.text).toBe(
+        "• 运行目录与数据目录：应用代码位于 ECS /opt/eco-audit（已安装 pdfjs-dist@6.3.289）。",
+      );
+      expect(payload?.text).not.toContain("**");
+      expect(payload?.text).not.toContain("`");
+      expect(payload?.html).toContain('<strong style="font-weight:600">运行目录与数据目录</strong>');
+      expect(payload?.html).toContain("background-color:#f0f2f5");
+      expect(payload?.html).toContain(">/opt/eco-audit</code>");
+      expect(payload?.html).not.toContain("<button");
+    } finally {
+      selection.removeAllRanges();
+      container.remove();
+    }
+  });
+
+  it("keeps selections strictly inside code blocks verbatim", () => {
+    const container = document.createElement("div");
+    container.innerHTML = "<pre><code>const x = **not_bold**;\n</code></pre>";
+    const codeText = container.querySelector("code")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(codeText, 0);
+    range.setEnd(codeText, "const x = **not_bold**;".length);
+    const selection = window.getSelection()!;
+    document.body.append(container);
+    try {
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const payload = chatMarkdownFormattedClipboardPayload(selection);
+      expect(payload?.text).toBe("const x = **not_bold**;");
+      expect(payload?.html).toContain("<pre ");
+    } finally {
+      selection.removeAllRanges();
+      container.remove();
+    }
   });
 });

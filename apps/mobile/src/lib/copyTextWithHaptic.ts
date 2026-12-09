@@ -27,7 +27,7 @@ export class CopyTextHapticFeedbackError extends Schema.TaggedError<CopyTextHapt
   }
 }
 
-interface CopyTextWithHapticOptions {
+export interface CopyTextWithHapticOptions {
   readonly target?: string;
   readonly feedback?: "light-impact" | "selection";
 }

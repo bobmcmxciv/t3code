@@ -1,4 +1,5 @@
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
+import { formatMarkdownForClipboard } from "@t3tools/shared/markdownFormattedCopy";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
@@ -6,7 +7,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
-import { GitForkIcon, ReplyIcon } from "lucide-react";
+import { FileCode2Icon, GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
@@ -321,6 +322,7 @@ function AssistantCopyButton({
   showCopyButton: boolean;
   streaming: boolean;
 }) {
+  const gt = useGT();
   const assistantCopyState = resolveAssistantMessageCopyState({
     text: message.text ?? null,
     showCopyButton,
@@ -331,7 +333,31 @@ function AssistantCopyButton({
     return null;
   }
 
-  return <MessageCopyButton text={assistantCopyState.text ?? ""} variant="ghost" />;
+  const rawMarkdown = assistantCopyState.text ?? "";
+  return (
+    <>
+      <MessageCopyButton
+        text={rawMarkdown}
+        resolvePayload={() => {
+          const formatted = formatMarkdownForClipboard(rawMarkdown, {
+            lineBreaks: shouldPreserveAssistantLineBreaks(rawMarkdown),
+            renderInsights: true,
+          });
+          return {
+            text: formatted.text || rawMarkdown,
+            ...(formatted.html ? { extraFlavors: { "text/html": formatted.html } } : {}),
+          };
+        }}
+        variant="ghost"
+      />
+      <MessageCopyButton
+        text={rawMarkdown}
+        label={gt`Copy as Markdown`}
+        icon={FileCode2Icon}
+        variant="ghost"
+      />
+    </>
+  );
 }
 
 export function ProposedPlanTimelineRow({

@@ -52,6 +52,19 @@ class ComposerPasteTest {
   )
 
   @Test
+  fun writeHtmlPopulatesBothPlainTextAndHtmlClipData() {
+    val plain = "• 运行目录：/opt/eco-audit"
+    val html = "<meta charset=\"utf-8\"><ul><li><strong>运行目录</strong>：<code>/opt/eco-audit</code></li></ul>"
+
+    T3ComposerClipboard.writeHtml(context, plain, html)
+
+    val payload = T3ComposerClipboard.read(context)
+    assertEquals(plain, payload["text"])
+    assertEquals(html, payload["html"])
+    assertEquals("", payload["fragment"])
+  }
+
+  @Test
   @Config(sdk = [33, 36])
   fun sentImageCopySurvivesAClipboardBridgeDroppingHtml() {
     val id = "file_sent-image"

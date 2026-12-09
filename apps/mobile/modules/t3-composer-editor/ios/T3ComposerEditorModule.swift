@@ -54,6 +54,14 @@ enum T3ComposerClipboard {
     return Data("<pre data-t3-context-fragment=\"\(attribute)\">\(escaped)</pre>".utf8)
   }
 
+  static func writeHtml(text: String, html: String) {
+    var items: [String: Any] = ["public.utf8-plain-text": text]
+    if !html.isEmpty, let htmlData = html.data(using: .utf8) {
+      items["public.html"] = htmlData
+    }
+    UIPasteboard.general.items = [items]
+  }
+
   static func write(text: String, fragment: String) {
     var items: [String: Any] = ["public.utf8-plain-text": text]
     if let filtered = filteredFragment(for: text, fragment: fragment) {
@@ -95,6 +103,12 @@ enum T3ComposerClipboard {
 @ExpoModule("T3ComposerEditor")
 public class T3ComposerEditorModule: Module {
   // UIPasteboard is main-thread only, so the member is main-actor isolated.
+  @JS
+  @MainActor
+  func writeHtmlClipboard(text: String, html: String) async {
+    T3ComposerClipboard.writeHtml(text: text, html: html)
+  }
+
   @JS
   @MainActor
   func writeContextClipboard(text: String, fragment: String) async {

@@ -197,6 +197,8 @@ import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import Animated, { FadeIn, FadeInDown, type SharedValue } from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
+import { tryCopyFormattedMarkdownWithHaptic } from "../../lib/copyFormattedMarkdown";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
@@ -483,6 +485,49 @@ function UserMessageCopyButton(props: {
       shouldOpenOnLongPress
     >
       {button}
+    </Menu>
+  );
+}
+
+const ASSISTANT_MESSAGE_COPY_MENU_ACTIONS = [
+  { id: "copy-markdown", title: msg("Copy as Markdown"), image: "doc.text" },
+];
+
+function AssistantMessageCopyButton(props: {
+  readonly accessibilityLabel: string;
+  readonly text: string;
+  readonly tintColor: ColorValue;
+  readonly buttonSize: number;
+  readonly iconSize: number;
+}) {
+  const m = useMessages();
+  return (
+    <Menu
+      actions={ASSISTANT_MESSAGE_COPY_MENU_ACTIONS.map((action) => ({
+        ...action,
+        title: m(action.title),
+      }))}
+      onPressAction={({ nativeEvent }) => {
+        if (nativeEvent.event === "copy-markdown") {
+          copyTextWithHaptic(props.text);
+        }
+      }}
+      shouldOpenOnLongPress
+    >
+      <CopyTextButton
+        accessibilityLabel={props.accessibilityLabel}
+        text={props.text}
+        onCopy={async () => {
+          const copied = await tryCopyFormattedMarkdownWithHaptic(props.text, {
+            lineBreaks: shouldPreserveAssistantLineBreaks(props.text),
+            renderInsights: true,
+          });
+          if (!copied) throw new Error("Failed to copy formatted message");
+        }}
+        tintColor={props.tintColor}
+        buttonSize={props.buttonSize}
+        iconSize={props.iconSize}
+      />
     </Menu>
   );
 }
@@ -2776,7 +2821,7 @@ function renderFeedEntry(
         />
         {showAssistantMeta ? (
           <View className="mt-1 flex-row items-center gap-1">
-            <CopyTextButton
+            <AssistantMessageCopyButton
               accessibilityLabel={m(msg("Copy message"))}
               text={renderedText}
               tintColor={iconSubtleColor}

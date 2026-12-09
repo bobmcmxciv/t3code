@@ -1,3 +1,4 @@
+import { formatMarkdownForClipboard } from "@t3tools/shared/markdownFormattedCopy";
 import { UNFINISHED_DRIVE_PATH } from "@t3tools/shared/markdownLinks";
 import { parseUrl } from "@t3tools/shared/url";
 
@@ -1181,6 +1182,101 @@ export function chatMarkdownClipboardPayload(
     if (!text) continue;
     texts.push(text);
     htmls.push(sanitizedHtmlFrom(container));
+  }
+  if (texts.length === 0) return null;
+  return { text: texts.join("\n\n"), html: htmls.join("") };
+}
+
+const BLOCK_ELEMENT_SELECTOR =
+  "p, ul, ol, li, h1, h2, h3, h4, h5, h6, pre, table, blockquote, hr, details";
+const FORMATTED_INLINE_CODE_STYLE =
+  "font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.9em;background-color:#f0f2f5;color:#1f2328;padding:1px 5px;border-radius:4px";
+const FORMATTED_PRE_STYLE =
+  "font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:13px;line-height:1.5;background-color:#f6f8fa;color:#1f2328;padding:10px 12px;border-radius:6px;border:1px solid #d0d7de;white-space:pre-wrap;margin:8px 0";
+
+function formattedCodeHtml(code: string, block: boolean): string {
+  const escaped = escapeHtml(code);
+  if (block) {
+    return `<meta charset="utf-8"><pre style="${FORMATTED_PRE_STYLE}"><code style="font-family:inherit;font-size:inherit;background:none;padding:0">${escaped}</code></pre>`;
+  }
+  return `<meta charset="utf-8"><code style="${FORMATTED_INLINE_CODE_STYLE}">${escaped}</code>`;
+}
+
+/**
+ * Formats the user's rendered Markdown selection for pasting into rich-text apps (inline-styled HTML)
+ * and plain-text apps such as WeChat/QQ (clean readable text without raw Markdown syntax).
+ * Selections strictly inside code blocks/inline code remain verbatim.
+ */
+export function chatMarkdownFormattedClipboardPayload(
+  selection: Selection,
+): MarkdownClipboardPayload | null {
+  const texts: string[] = [];
+  const htmls: string[] = [];
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    const range = selection.getRangeAt(index);
+    if (range.collapsed) continue;
+    const container = document.createElement("div");
+    cloneWithListMarkers(range, container);
+    for (const indentation of container.querySelectorAll("[data-leading-whitespace]")) {
+      indentation.remove();
+    }
+    const ancestor = range.commonAncestorContainer;
+    const ancestorElement =
+      ancestor.nodeType === Node.ELEMENT_NODE ? (ancestor as Element) : ancestor.parentElement;
+    const diagramSource = ancestorElement
+      ?.closest("[data-markdown-mermaid]")
+      ?.getAttribute("data-markdown-copy");
+    if (diagramSource != null) {
+      const text = diagramSource.trim();
+      if (!text) continue;
+      texts.push(text);
+      htmls.push(formattedCodeHtml(text, true));
+      continue;
+    }
+    const math = mathWrapperOf(ancestorElement);
+    if (math) {
+      const text = math.getAttribute("data-markdown-copy")?.trim() ?? "";
+      if (!text) continue;
+      texts.push(text);
+      htmls.push(formattedCodeHtml(text, math.getAttribute("data-markdown-math") === "display"));
+      continue;
+    }
+    if (ancestorElement?.closest("pre, code")) {
+      const text = range.toString();
+      if (text) {
+        texts.push(text);
+        htmls.push(formattedCodeHtml(text, Boolean(ancestorElement.closest("pre"))));
+      }
+      continue;
+    }
+    const codeBlock = soleCodeBlock(container);
+    if (codeBlock) {
+      const text = (codeBlock.textContent ?? "").replace(/\n$/, "");
+      if (text) {
+        texts.push(text);
+        htmls.push(formattedCodeHtml(text, true));
+      }
+      continue;
+    }
+    const callout = ancestorElement?.closest(`[${ALERT_ATTRIBUTE}]`);
+    if (callout && range.toString().trim() === (callout.textContent ?? "").trim()) {
+      const wrapper = callout.cloneNode(false) as Element;
+      wrapper.append(...container.childNodes);
+      container.replaceChildren(wrapper);
+    }
+    const markdown = serializeRenderedMarkdownFragment(container);
+    if (!markdown) continue;
+    const isInlineSelection =
+      ancestorElement?.closest("p") !== null &&
+      container.querySelector(BLOCK_ELEMENT_SELECTOR) === null;
+    const formatted = formatMarkdownForClipboard(markdown, {
+      inline: isInlineSelection,
+      renderInsights: true,
+    });
+    const text = formatted.text || range.toString();
+    if (!text) continue;
+    texts.push(text);
+    htmls.push(formatted.html || sanitizedHtmlFrom(container));
   }
   if (texts.length === 0) return null;
   return { text: texts.join("\n\n"), html: htmls.join("") };

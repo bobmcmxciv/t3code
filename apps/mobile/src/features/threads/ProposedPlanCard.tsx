@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
-import { useGT } from "gt-react-native";
+import { msg, useGT } from "gt-react-native";
 import { m } from "../../i18n/messages";
 import { useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
@@ -14,6 +14,9 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { Menu } from "../../components/ui/Menu";
+import { tryCopyFormattedMarkdownWithHaptic } from "../../lib/copyFormattedMarkdown";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { CopyTextButton } from "./CopyTextButton";
@@ -63,7 +66,24 @@ export function ProposedPlanCard(props: {
         <Text accessibilityRole="header" className="flex-1 font-t3-bold text-base text-foreground">
           {proposedPlanTitle(props.markdown) ?? gt`Proposed plan`}
         </Text>
-        <CopyTextButton accessibilityLabel={gt`Copy plan`} text={contents} />
+        <Menu
+          actions={[{ id: "copy-markdown", title: m(msg("Copy as Markdown")), image: "doc.text" }]}
+          onPressAction={({ nativeEvent }) => {
+            if (nativeEvent.event === "copy-markdown") {
+              copyTextWithHaptic(contents);
+            }
+          }}
+          shouldOpenOnLongPress
+        >
+          <CopyTextButton
+            accessibilityLabel={gt`Copy plan`}
+            text={contents}
+            onCopy={async () => {
+              const copied = await tryCopyFormattedMarkdownWithHaptic(contents);
+              if (!copied) throw new Error("Failed to copy formatted plan");
+            }}
+          />
+        </Menu>
       </View>
       {props.renderMarkdown(stripDisplayedPlanMarkdown(props.markdown))}
       <View className="flex-row">

@@ -54,12 +54,20 @@ function checkAborted(signal: AbortSignal): void {
 const nativeClipboard = () =>
   requireNativeModule<{
     writeContextClipboard: (text: string, fragment: string) => Promise<void>;
+    writeHtmlClipboard?: (text: string, html: string) => Promise<void>;
     attachContextClipboard?: (
       text: string,
       fragment: string,
       expectedText?: string,
     ) => Promise<void>;
   }>("T3ComposerEditor");
+
+export async function writeHtmlClipboard(text: string, html: string): Promise<boolean> {
+  const clipboard = nativeClipboard();
+  if (typeof clipboard.writeHtmlClipboard !== "function") return false;
+  await clipboard.writeHtmlClipboard(text, html);
+  return true;
+}
 
 export function writeComposerContextClipboard(
   text: string,

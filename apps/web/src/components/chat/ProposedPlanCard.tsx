@@ -1,3 +1,4 @@
+import { formatMarkdownForClipboard } from "@t3tools/shared/markdownFormattedCopy";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState, useId, type ComponentProps } from "react";
@@ -115,6 +116,15 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   };
 
   const handleCopyPlan = () => {
+    const formatted = formatMarkdownForClipboard(saveContents);
+    copyToClipboard(
+      formatted.text || saveContents,
+      undefined,
+      formatted.html ? { "text/html": formatted.html } : undefined,
+    );
+  };
+
+  const handleCopyPlanMarkdown = () => {
     copyToClipboard(saveContents);
   };
 
@@ -200,6 +210,9 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
           <MenuPopup align="end">
             <MenuItem onClick={handleCopyPlan}>
               {isCopied ? gt`Copied!` : gt`Copy to clipboard`}
+            </MenuItem>
+            <MenuItem onClick={handleCopyPlanMarkdown}>
+              <T>Copy as Markdown</T>
             </MenuItem>
             <MenuItem onClick={handleDownload}>
               <T>Download as markdown</T>

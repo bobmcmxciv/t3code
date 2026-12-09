@@ -714,6 +714,10 @@
     "./assistantInsights": {
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
+    },
+    "./markdownFormattedCopy": {
+      "types": "./src/markdownFormattedCopy.ts",
+      "import": "./src/markdownFormattedCopy.ts"
     }
   },
   "scripts": {

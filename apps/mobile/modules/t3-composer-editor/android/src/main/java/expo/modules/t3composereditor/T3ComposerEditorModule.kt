@@ -75,6 +75,17 @@ internal object T3ComposerClipboard {
     }
 
   @Synchronized
+  fun writeHtml(context: Context, text: String, html: String) {
+    copiedContext = null
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    if (html.isEmpty()) {
+      clipboard.setPrimaryClip(ClipData.newPlainText("Hapi Code", text))
+      return
+    }
+    clipboard.setPrimaryClip(ClipData.newHtmlText("Hapi Code", text, html))
+  }
+
+  @Synchronized
   fun write(context: Context, text: String, fragment: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val filtered = filterFragment(text, fragment)
@@ -136,6 +147,10 @@ class T3ComposerEditorModule : Module() {
   @Suppress("LongMethod") // A flat list of the view's props and events.
   override fun definition() = ModuleDefinition {
     Name("T3ComposerEditor")
+
+    AsyncFunction("writeHtmlClipboard") { text: String, html: String ->
+      T3ComposerClipboard.writeHtml(requireNotNull(appContext.reactContext), text, html)
+    }
 
     AsyncFunction("writeContextClipboard") { text: String, fragment: String ->
       T3ComposerClipboard.write(requireNotNull(appContext.reactContext), text, fragment)
