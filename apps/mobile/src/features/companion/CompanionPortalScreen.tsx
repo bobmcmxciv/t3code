@@ -6,14 +6,18 @@ import {
 } from "@t3tools/shared/companionSubscriptions";
 import { useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useBarOverlap, useContentBottomInset } from "../../components/ui/useBarInset";
+import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useWorkspaceTabControls } from "../layout/workspace/WorkspaceTabsContext";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 
 function resolveCompanionOrigin(): string | null {
@@ -60,6 +64,10 @@ const ADMIN_QUICK_TABS: readonly { readonly key: PortalTabKey; readonly label: s
 
 export function CompanionPortalScreen() {
   const { themeAppearance } = useAppearancePreferences();
+  const barOverlap = useBarOverlap();
+  const contentBottomInset = useContentBottomInset();
+  const safeInsets = useSafeAreaInsets();
+  const workspaceTabs = useWorkspaceTabControls();
   const webViewRef = useRef<WebView<object>>(null);
   const selectDetail = useSelectWorkspaceDetail();
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -71,6 +79,16 @@ export function CompanionPortalScreen() {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const isDark = themeAppearance === "dark";
+  const topInset =
+    Platform.OS === "ios" ? (barOverlap > 0 ? barOverlap : safeInsets.top + IOS_NAV_BAR_HEIGHT) : 0;
+  const webBottomPadding =
+    Platform.OS === "ios"
+      ? Math.max(
+          Math.round(contentBottomInset),
+          Math.round(workspaceTabs?.bottomClearance ?? 0),
+          96,
+        )
+      : 32;
 
   // Map portal env slug (e.g. host-a, host-b) or native t3EnvId to the paired native EnvironmentId
   const resolveNativeEnvironmentId = (envSlug: string, t3EnvId?: string): EnvironmentId | null => {
@@ -171,13 +189,14 @@ export function CompanionPortalScreen() {
             };
           }
         }
-        // Compact mobile styling inside native tab: hide duplicate web topbar & tighten top spacing
-        if (!document.getElementById('t3-native-mobile-style')) {
-          var st = document.createElement('style');
+        // Compact mobile styling inside native tab: hide duplicate web topbar & keep bottom clear of floating tab bar
+        var st = document.getElementById('t3-native-mobile-style');
+        if (!st) {
+          st = document.createElement('style');
           st.id = 't3-native-mobile-style';
-          st.textContent = 'body { -webkit-tap-highlight-color: transparent; } header.topbar { display: none !important; } .viewport { padding-top: 8px !important; } .container { padding-top: 4px !important; }';
           document.head.appendChild(st);
         }
+        st.textContent = 'body { -webkit-tap-highlight-color: transparent; } header.topbar { display: none !important; } .viewport { padding-top: 8px !important; padding-bottom: ${webBottomPadding}px !important; } .container { padding-top: 4px !important; }';
       } catch (e) {}
     })();
     true;
@@ -243,8 +262,11 @@ export function CompanionPortalScreen() {
   return (
     <View className="flex-1 bg-screen">
       <AppBar title="节点与状态" hideBottomBorder />
-      {/* Single-row compact quick-jump bar directly under native AppBar (zero double top inset) */}
-      <View className="border-b border-border-subtle bg-header">
+      {/* Offset below iOS translucent floating AppBar so quick-jump bar and WebView top are never obscured */}
+      <View
+        className="border-b border-border-subtle bg-header"
+        style={topInset > 0 ? { paddingTop: topInset } : undefined}
+      >
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -309,6 +331,7 @@ export function CompanionPortalScreen() {
           ref={webViewRef}
           source={{ uri: portalUrl }}
           style={{ flex: 1, backgroundColor: "transparent" }}
+          contentInsetAdjustmentBehavior="never"
           injectedJavaScript={injectedMobileBridgeJs}
           onMessage={handleMessage}
           onLoadStart={() => {
