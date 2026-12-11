@@ -25,6 +25,7 @@ param(
   [string]$OmpBrokerUrl = "http://127.0.0.1:13790",
   [string]$OmpBrokerTokenFile = "C:\Users\Administrator\.omp\auth-broker.token",
   [string]$OmpBrokerService = "omp-auth-broker",
+  [int]$AdminPort = 3773,
   [switch]$ForceRestart
 )
 
@@ -100,6 +101,7 @@ if (-not $settings.providerInstances) {
 }
 
 $changed = $false
+$codexHotRefresh = $false
 
 # Helper: resolve Admin's active agy.exe
 function Resolve-AdminAgyExe {
@@ -170,6 +172,226 @@ function Resolve-BunExe {
   $cand = "C:\VIRCS-Restore\toolchain\bun\bun-windows-x64\bun.exe"
   if (Test-Path $cand -PathType Leaf) { return $cand }
   return ""
+}
+
+function Get-CodexAccessExp([string]$AuthPath) {
+  if (!(Test-Path $AuthPath -PathType Leaf)) { return [long]0 }
+  try {
+    $obj = Get-Content $AuthPath -Raw | ConvertFrom-Json
+    $at = [string]$obj.tokens.access_token
+    if (-not $at -or -not $at.Contains(".")) { return [long]0 }
+    $seg = $at.Split(".")[1].Replace("-", "+").Replace("_", "/")
+    $pad = (4 - ($seg.Length % 4)) % 4
+    if ($pad -gt 0) { $seg += ("=" * $pad) }
+    $json = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($seg))
+    $claims = $json | ConvertFrom-Json
+    if ($claims.exp) { return [long]$claims.exp }
+  } catch {}
+  return [long]0
+}
+
+function Test-CodexCacheNeedsRefresh([string]$CachePath) {
+  if (!(Test-Path $CachePath -PathType Leaf)) { return $false }
+  try {
+    $c = Get-Content $CachePath -Raw | ConvertFrom-Json
+    if ([string]$c.status -eq "error" -or [string]$c.auth.status -eq "unauthenticated") {
+      return $true
+    }
+  } catch {}
+  return $false
+}
+
+function Invoke-T3ProviderRefresh([int]$TargetPort, [string]$InstanceId, [string]$SessionTokenFile) {
+  if ($TargetPort -le 0 -or !(Test-Path $SessionTokenFile -PathType Leaf)) { return $false }
+  $bunExe = Resolve-BunExe
+  if (-not $bunExe) { return $false }
+  $candidates = @(
+    (Join-Path $PSScriptRoot "refresh-t3-provider.ts"),
+    (Join-Path (Split-Path -Parent $PSScriptRoot) "..\companion-node\refresh-t3-provider.ts")
+  )
+  $scriptPath = $candidates | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+  if (-not $scriptPath) { return $false }
+  $prevEap = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = "Continue"
+    $out = (& $bunExe run $scriptPath $TargetPort $InstanceId $SessionTokenFile 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host "[sync-cli-grants] Hot-refreshed $InstanceId on port ${TargetPort}: $out"
+      return $true
+    }
+    Write-Warning "[sync-cli-grants] Hot-refresh $InstanceId on port $TargetPort failed (exit $LASTEXITCODE): $out"
+  } catch {
+    Write-Warning "[sync-cli-grants] Hot-refresh $InstanceId on port $TargetPort error: $_"
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  return $false
+}
+
+# Reconciles Admin's ~/.codex/auth.json against Admin's OMP agent.db (read-only) and, when present,
+# a delegated user's codex-home auth.json for the exact same account_id. Prevents OAuth refresh_token
+# rotation in OMP auth-broker (or a delegated Codex CLI) from leaving Admin/delegated auth.json expired.
+function Sync-AdminCodexAuthFromOmp([string]$AdminAuthPath, [string]$OmpDir, [string]$DelegatedUserAuthPath = "", [string]$DelegatedMarkerPath = "") {
+  if (!(Test-Path $AdminAuthPath -PathType Leaf)) { return $false }
+  $bunExe = Resolve-BunExe
+  if (-not $bunExe) { return $false }
+  $ompDb = Join-Path $OmpDir "agent.db"
+  $prevAdmin = $env:T3_SYNC_ADMIN_AUTH
+  $prevDb = $env:T3_SYNC_OMP_DB
+  $prevUser = $env:T3_SYNC_USER_AUTH
+  $prevMarker = $env:T3_SYNC_USER_MARKER
+  try {
+    $env:T3_SYNC_ADMIN_AUTH = $AdminAuthPath
+    $env:T3_SYNC_OMP_DB = $ompDb
+    $env:T3_SYNC_USER_AUTH = $DelegatedUserAuthPath
+    $env:T3_SYNC_USER_MARKER = $DelegatedMarkerPath
+    $script = @'
+import fs from "node:fs";
+import { Database } from "bun:sqlite";
+
+const adminAuthPath = process.env.T3_SYNC_ADMIN_AUTH || "";
+const ompDbPath = process.env.T3_SYNC_OMP_DB || "";
+const userAuthPath = process.env.T3_SYNC_USER_AUTH || "";
+const userMarkerPath = process.env.T3_SYNC_USER_MARKER || "";
+
+function jwtExp(tok) {
+  if (typeof tok !== "string" || !tok.includes(".")) return 0;
+  try {
+    const seg = tok.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = seg + "=".repeat((4 - (seg.length % 4)) % 4);
+    const claims = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+    return typeof claims?.exp === "number" ? claims.exp : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function parseIsoSec(v) {
+  if (typeof v !== "string" || !v) return 0;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+}
+
+function readJsonFile(p) {
+  return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
+}
+
+if (!adminAuthPath || !fs.existsSync(adminAuthPath)) {
+  console.log("SKIP:missing-admin-auth");
+  process.exit(0);
+}
+
+const adminDoc = readJsonFile(adminAuthPath);
+const adminTokens = adminDoc?.tokens;
+const accountId = typeof adminTokens?.account_id === "string" ? adminTokens.account_id.trim() : "";
+if (!accountId) {
+  console.log("SKIP:no-account-id");
+  process.exit(0);
+}
+
+const adminExp = jwtExp(adminTokens?.access_token);
+const adminRt = typeof adminTokens?.refresh_token === "string" ? adminTokens.refresh_token : "";
+const adminUpdatedSec = parseIsoSec(adminDoc?.last_refresh);
+const nowSec = Math.floor(Date.now() / 1000);
+
+const candidates = [];
+
+if (ompDbPath && fs.existsSync(ompDbPath)) {
+  try {
+    const db = new Database(ompDbPath, { readonly: true });
+    db.exec("PRAGMA busy_timeout = 2000;");
+    const rows = db
+      .query("SELECT data, updated_at FROM auth_credentials WHERE provider = 'openai-codex' AND disabled_cause IS NULL ORDER BY updated_at DESC")
+      .all();
+    db.close();
+    for (const r of rows) {
+      if (!r?.data) continue;
+      try {
+        const cred = JSON.parse(r.data);
+        if (String(cred?.accountId || "").trim() !== accountId) continue;
+        const access = typeof cred?.access === "string" ? cred.access : "";
+        const refresh = typeof cred?.refresh === "string" ? cred.refresh : "";
+        const exp = jwtExp(access);
+        if (access && refresh && exp > nowSec) {
+          candidates.push({
+            source: "omp-agent-db",
+            access,
+            refresh,
+            exp,
+            updatedSec: typeof r.updated_at === "number" && r.updated_at > 0 ? Math.floor(r.updated_at) : nowSec,
+          });
+        }
+      } catch {}
+    }
+  } catch {}
+}
+
+if (userAuthPath && userMarkerPath && fs.existsSync(userMarkerPath) && fs.existsSync(userAuthPath)) {
+  try {
+    const uDoc = readJsonFile(userAuthPath);
+    const uTok = uDoc?.tokens;
+    if (String(uTok?.account_id || "").trim() === accountId) {
+      const access = typeof uTok?.access_token === "string" ? uTok.access_token : "";
+      const refresh = typeof uTok?.refresh_token === "string" ? uTok.refresh_token : "";
+      const exp = jwtExp(access);
+      if (access && refresh && exp > nowSec) {
+        candidates.push({
+          source: "delegated-user-auth",
+          access,
+          refresh,
+          exp,
+          updatedSec: parseIsoSec(uDoc?.last_refresh) || nowSec,
+        });
+      }
+    }
+  } catch {}
+}
+
+candidates.sort((a, b) => (b.exp - a.exp) || (b.updatedSec - a.updatedSec));
+const best = candidates[0];
+const isFresher =
+  Boolean(best) &&
+  (best.exp > adminExp ||
+    (best.exp === adminExp && best.refresh !== adminRt && best.updatedSec > adminUpdatedSec));
+
+if (!best || !isFresher) {
+  console.log("UNCHANGED");
+  process.exit(0);
+}
+
+adminDoc.tokens.access_token = best.access;
+adminDoc.tokens.refresh_token = best.refresh;
+adminDoc.last_refresh = new Date(best.updatedSec * 1000).toISOString().replace("Z", "000Z");
+
+const tmpPath = `${adminAuthPath}.tmp.${process.pid}`;
+fs.writeFileSync(tmpPath, JSON.stringify(adminDoc, null, 2) + "\n", "utf8");
+fs.renameSync(tmpPath, adminAuthPath);
+console.log(`UPDATED:${best.source}:${new Date(best.exp * 1000).toISOString()}`);
+'@
+    $prevEap = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = "Continue"
+      $out = ($script | & $bunExe - 2>&1 | Out-String).Trim()
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    if ($LASTEXITCODE -eq 0 -and $out -like "UPDATED:*") {
+      Write-Host "[sync-cli-grants] Reconciled Admin Codex auth.json ($out)"
+      return $true
+    }
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "[sync-cli-grants] Codex reconcile exited $LASTEXITCODE`: $out"
+    }
+    return $false
+  } catch {
+    Write-Warning "[sync-cli-grants] Failed to reconcile Admin Codex auth.json from OMP: $_"
+    return $false
+  } finally {
+    if ($null -eq $prevAdmin) { Remove-Item Env:T3_SYNC_ADMIN_AUTH -ErrorAction SilentlyContinue } else { $env:T3_SYNC_ADMIN_AUTH = $prevAdmin }
+    if ($null -eq $prevDb) { Remove-Item Env:T3_SYNC_OMP_DB -ErrorAction SilentlyContinue } else { $env:T3_SYNC_OMP_DB = $prevDb }
+    if ($null -eq $prevUser) { Remove-Item Env:T3_SYNC_USER_AUTH -ErrorAction SilentlyContinue } else { $env:T3_SYNC_USER_AUTH = $prevUser }
+    if ($null -eq $prevMarker) { Remove-Item Env:T3_SYNC_USER_MARKER -ErrorAction SilentlyContinue } else { $env:T3_SYNC_USER_MARKER = $prevMarker }
+  }
 }
 
 # Returns $true when the target T3 instance currently has any non-terminal run in statev2.sqlite,
@@ -346,17 +568,34 @@ foreach ($g in $grants) {
     $prevCodex = $settings.providerInstances.codex
     $nextCodex = $null
     if ($enabled -and $mode -eq "shared_from_admin") {
+      $adminReconciled = Sync-AdminCodexAuthFromOmp -AdminAuthPath $adminAuth -OmpDir $AdminOmpDir -DelegatedUserAuthPath $userAuth -DelegatedMarkerPath $codexMarker
+      if ($adminReconciled) {
+        $adminCacheFile = Join-Path $AdminBaseDir "caches\codex.json"
+        if (Test-Path $adminCacheFile -PathType Leaf) { Remove-Item $adminCacheFile -Force }
+        Invoke-T3ProviderRefresh -TargetPort $AdminPort -InstanceId "codex" -SessionTokenFile (Join-Path $AdminBaseDir "t3-session-token.txt") | Out-Null
+      }
       $signInKey = Get-CodexSignInKey $adminAuth
       if ($signInKey) {
         if (!(Test-Path $targetCodex)) { New-Item -ItemType Directory -Path $targetCodex -Force | Out-Null }
         $recorded = if (Test-Path $codexMarker -PathType Leaf) { (Get-Content $codexMarker -Raw).Trim() } else { "" }
-        # Copy auth.json only on first delegation or when Admin's refresh_token changes; routine access-token
-        # refreshes stay local and never force-restart the T3 service.
-        if ($recorded -ne $signInKey -or !(Test-Path $userAuth -PathType Leaf)) {
-          Copy-Item -Path $adminAuth -Destination $userAuth -Force
+        $adminExp = Get-CodexAccessExp $adminAuth
+        $userExp = Get-CodexAccessExp $userAuth
+        $nowSec = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        # Copy auth.json on first delegation, when Admin's refresh_token changes, or when Admin holds
+        # a strictly fresher unexpired access_token (e.g. rotated by OMP auth-broker).
+        $needsCopy = ($recorded -ne $signInKey) -or !(Test-Path $userAuth -PathType Leaf) -or ($adminExp -gt $userExp -and $adminExp -gt $nowSec)
+        if ($needsCopy) {
+          $tmpUserAuth = "$userAuth.tmp.$PID"
+          Copy-Item -Path $adminAuth -Destination $tmpUserAuth -Force
+          Move-Item -Path $tmpUserAuth -Destination $userAuth -Force
           [System.IO.File]::WriteAllText($codexMarker, $signInKey, [System.Text.UTF8Encoding]::new($false))
           if (Test-Path $cacheFile) { Remove-Item $cacheFile -Force }
+          $codexHotRefresh = $true
           Write-Host "[sync-cli-grants] Delegated Admin Codex sign-in to ${EnvId}"
+        } elseif ($userExp -gt $nowSec -and (Test-CodexCacheNeedsRefresh $cacheFile)) {
+          Remove-Item $cacheFile -Force
+          $codexHotRefresh = $true
+          Write-Host "[sync-cli-grants] Clearing stale unauthenticated Codex cache for ${EnvId}"
         }
         if (Write-TextIfChanged (Get-CodexConfigWithoutMcp (Join-Path $adminCodex "config.toml")) (Join-Path $targetCodex "config.toml")) {
           Write-Host "[sync-cli-grants] Updated Codex config.toml (without MCP) for ${EnvId}"
@@ -407,6 +646,7 @@ if ($changed) {
   Write-Host "[sync-cli-grants] Updated $settingsPath"
 }
 
+$didRestart = $false
 $wantRestart = $changed -or $ForceRestart -or (Test-Path $pendingRestartMarker -PathType Leaf)
 if ($wantRestart) {
   if (-not $ForceRestart -and (Test-HasActiveRuns $TargetBaseDir)) {
@@ -417,8 +657,11 @@ if ($wantRestart) {
     Write-Host "[sync-cli-grants] Restarting $ServiceName..."
     Restart-Service -Name $ServiceName -Force
     Start-Sleep -Seconds 3
+    $didRestart = $true
     Write-Host "[sync-cli-grants] Service $ServiceName status: $((Get-Service $ServiceName).Status)"
   }
+} elseif ($codexHotRefresh) {
+  Invoke-T3ProviderRefresh -TargetPort $Port -InstanceId "codex" -SessionTokenFile (Join-Path $TargetBaseDir "t3-session-token.txt") | Out-Null
 } else {
   Write-Host "[sync-cli-grants] Up to date (no changes)."
 }
