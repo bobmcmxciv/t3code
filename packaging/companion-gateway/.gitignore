@@ -1,0 +1,16 @@
+node_modules/
+dist/
+data/
+backups/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+companion.env
+environments.json
+env-tokens.json
+jwt-secret.key
+vapid-keys.json
+cdn-oss.json
+tunnel-creds.json
+*.bak
+*.bak-*

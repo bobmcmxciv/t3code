@@ -2,7 +2,7 @@
 
 Client-side onboarding, outbound tunnel, telemetry heartbeat, and satellite OMP harness scripts used by macOS and Windows T3 Code nodes connecting to a self-hosted Companion Gateway.
 
-> The central Companion Hub server (`t3-companion/src/*` and admin/ECS-only scripts) is maintained separately and is not part of this repository.
+> The central Companion Gateway server lives in [`../companion-gateway/`](../companion-gateway/) with deployment-specific host lists externalized to `data/environments.json` and `data/companion.env`.
 
 ## Files
 

@@ -1,0 +1,40 @@
+{
+  "environments": [
+    {
+      "id": "primary",
+      "label": "Primary Dev Host (DEV-HOST-01)",
+      "host": "DEV-HOST-01",
+      "upstreamUrl": "http://127.0.0.1:13773",
+      "assetUpstreamUrl": "http://127.0.0.1:13793",
+      "ownerRole": "admin",
+      "notes": "Main development workstation"
+    },
+    {
+      "id": "mac",
+      "label": "macOS Node (macbook.local)",
+      "host": "macbook.local",
+      "upstreamUrl": "http://127.0.0.1:13776",
+      "ownerRole": "admin",
+      "notes": "macOS satellite node"
+    },
+    {
+      "id": "alice",
+      "label": "Alice Isolated Instance",
+      "host": "DEV-HOST-01",
+      "upstreamUrl": "http://127.0.0.1:13774",
+      "ownerRole": "user",
+      "assignedUsername": "alice",
+      "adminPairable": true,
+      "notes": "Isolated --base-dir instance on DEV-HOST-01"
+    },
+    {
+      "id": "alice-laptop",
+      "label": "Alice Laptop",
+      "host": "ALICE-LAPTOP",
+      "upstreamUrl": "http://127.0.0.1:13780",
+      "ownerRole": "user",
+      "assignedUsername": "alice",
+      "notes": "Dedicated satellite node via outbound 443 WSS node-link"
+    }
+  ]
+}

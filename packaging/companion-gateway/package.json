@@ -1,0 +1,16 @@
+{
+  "name": "t3-companion-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/server.ts",
+    "dev": "bun --watch run src/server.ts",
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "web-push": "^4.0.0"
+  }
+}
