@@ -45,6 +45,8 @@ const FRAME_PONG = 0x31;
 const MAX_CHUNK_BYTES = 48 * 1024;
 const PING_INTERVAL_MS = 20_000;
 const STALE_TIMEOUT_MS = 55_000;
+const HANDSHAKE_TIMEOUT_MS = 20_000;
+const TCP_KEEPALIVE_DELAY_MS = 15_000;
 const CLOCK_JUMP_THRESHOLD_MS = Math.max(PING_INTERVAL_MS * 1.75, 35_000);
 const PID_HANDOFF_WAIT_MS = 2_000;
 const PID_HANDOFF_POLL_MS = 100;
@@ -126,8 +128,43 @@ function buildWsClientFrame(opcode, payloadBuf) {
   return out;
 }
 
-function connectRawSocket(targetHost, targetPort, isTls, rejectUnauthorized = true) {
+function enableSocketOptions(sock) {
+  try { sock.setNoDelay?.(true); } catch {}
+  try { sock.setKeepAlive?.(true, TCP_KEEPALIVE_DELAY_MS); } catch {}
+}
+
+function connectRawSocket(targetHost, targetPort, isTls, rejectUnauthorized = true, signal = null) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("socket connect aborted"));
+      return;
+    }
+
+    let settled = false;
+    let activeSock = null;
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+    const finishResolve = (sock) => {
+      if (settled) {
+        try { sock?.destroy(); } catch {}
+        return;
+      }
+      settled = true;
+      cleanup();
+      enableSocketOptions(sock);
+      resolve(sock);
+    };
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { activeSock?.destroy(); } catch {}
+      reject(err);
+    };
+    const onAbort = () => finishReject(new Error("socket connect aborted"));
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
     const proxyEnv = isTls
       ? process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY
       : "";
@@ -148,14 +185,13 @@ function connectRawSocket(targetHost, targetPort, isTls, rejectUnauthorized = tr
       if (proxyUrl) {
         const pPort = Number(proxyUrl.port) || (proxyUrl.protocol === "https:" ? 443 : 80);
         const raw = net.connect(pPort, proxyUrl.hostname);
-        raw.setNoDelay(true);
+        activeSock = raw;
+        enableSocketOptions(raw);
         let buf = Buffer.alloc(0);
-        const onErr = (err) => {
-          raw.destroy();
-          reject(err);
-        };
+        const onErr = (err) => finishReject(err);
         raw.once("error", onErr);
         raw.once("connect", () => {
+          if (settled) return;
           let authLine = "";
           if (proxyUrl.username || proxyUrl.password) {
             const cred = Buffer.from(
@@ -175,8 +211,7 @@ function connectRawSocket(targetHost, targetPort, isTls, rejectUnauthorized = tr
           raw.off("error", onErr);
           const head = buf.subarray(0, idx).toString("latin1");
           if (!/^HTTP\/1\.[01]\s+200\b/i.test(head)) {
-            raw.destroy();
-            reject(new Error(`proxy CONNECT failed: ${head.split("\r\n")[0]}`));
+            finishReject(new Error(`proxy CONNECT failed: ${head.split("\r\n")[0]}`));
             return;
           }
           const tlsSock = tls.connect({
@@ -184,8 +219,9 @@ function connectRawSocket(targetHost, targetPort, isTls, rejectUnauthorized = tr
             servername: targetHost,
             rejectUnauthorized,
           });
-          tlsSock.once("secureConnect", () => resolve(tlsSock));
-          tlsSock.once("error", (err) => reject(err));
+          activeSock = tlsSock;
+          tlsSock.once("secureConnect", () => finishResolve(tlsSock));
+          tlsSock.once("error", finishReject);
         };
         raw.on("data", onData);
         return;
@@ -199,14 +235,16 @@ function connectRawSocket(targetHost, targetPort, isTls, rejectUnauthorized = tr
         servername: targetHost,
         rejectUnauthorized,
       });
-      sock.setNoDelay(true);
-      sock.once("secureConnect", () => resolve(sock));
-      sock.once("error", reject);
+      activeSock = sock;
+      enableSocketOptions(sock);
+      sock.once("secureConnect", () => finishResolve(sock));
+      sock.once("error", finishReject);
     } else {
       const sock = net.connect({ host: targetHost, port: targetPort });
-      sock.setNoDelay(true);
-      sock.once("connect", () => resolve(sock));
-      sock.once("error", reject);
+      activeSock = sock;
+      enableSocketOptions(sock);
+      sock.once("connect", () => finishResolve(sock));
+      sock.once("error", finishReject);
     }
   });
 }
@@ -227,6 +265,14 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
   let closed = false;
   let opened = false;
   let selectedProtocol = "";
+  const abortController = new AbortController();
+  let handshakeTimer = null;
+  const clearHandshakeTimer = () => {
+    if (handshakeTimer) {
+      clearTimeout(handshakeTimer);
+      handshakeTimer = null;
+    }
+  };
 
   const client = {
     get readyState() {
@@ -251,6 +297,8 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
     close(code = 1000, reason = "") {
       if (closed) return;
       closed = true;
+      clearHandshakeTimer();
+      abortController.abort();
       if (socket && opened) {
         const safeCode = code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1000;
         const rBuf = Buffer.from(String(reason || "").slice(0, 120), "utf8");
@@ -260,7 +308,8 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
         try { socket.write(buildWsClientFrame(0x08, p)); } catch {}
       }
       try { socket?.end(); } catch {}
-      setTimeout(() => { try { socket?.destroy(); } catch {} }, 500).unref();
+      setTimeout(() => { try { socket?.destroy(); } catch {} }, 250).unref();
+      try { handlers.close?.(code, reason); } catch {}
     },
   };
 
@@ -272,10 +321,17 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
   const fail = (err) => {
     if (closed) return;
     closed = true;
+    clearHandshakeTimer();
+    abortController.abort();
     try { socket?.destroy(); } catch {}
     try { handlers.error?.(err instanceof Error ? err : new Error(String(err))); } catch {}
     try { handlers.close?.(1006, err instanceof Error ? err.message : String(err)); } catch {}
   };
+
+  handshakeTimer = setTimeout(() => {
+    fail(new Error(`WS connect/handshake timeout after ${HANDSHAKE_TIMEOUT_MS}ms`));
+  }, HANDSHAKE_TIMEOUT_MS);
+  if (typeof handshakeTimer.unref === "function") handshakeTimer.unref();
 
   const processFrames = () => {
     while (rxBuf.length >= 2) {
@@ -325,6 +381,7 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
         const reason = payload.length > 2 ? payload.subarray(2).toString("utf8") : "";
         if (!closed) {
           closed = true;
+          clearHandshakeTimer();
           try { socket?.end(); } catch {}
           try { handlers.close?.(code, reason); } catch {}
         }
@@ -351,7 +408,7 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
     }
   };
 
-  connectRawSocket(u.hostname, port, isTls)
+  connectRawSocket(u.hostname, port, isTls, true, abortController.signal)
     .then((sock) => {
       if (closed) {
         sock.destroy();
@@ -412,6 +469,7 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
           }
           selectedProtocol = respHeaders["sec-websocket-protocol"] || "";
           handshakeDone = true;
+          clearHandshakeTimer();
           opened = true;
           try { handlers.open?.(); } catch {}
         }
@@ -420,6 +478,7 @@ function connectRawWs(urlStr, customHeaders = {}, protocols = []) {
 
       sock.on("error", fail);
       sock.on("close", () => {
+        clearHandshakeTimer();
         if (!closed) {
           closed = true;
           try { handlers.close?.(1006, "socket closed"); } catch {}
@@ -591,12 +650,16 @@ function connectOnce() {
           "WARN",
           `system sleep/wake clock jump detected (${elapsedSinceTick}ms); resetting backoff and reconnecting`,
         );
+        clearInterval(pingTimer);
+        pingTimer = null;
         backoffMs = 1000;
         ws.close(4001, "clock jump wake");
         return;
       }
       if (now - lastSeenAt > STALE_TIMEOUT_MS) {
         logLine("WARN", "node-link heartbeat timeout, reconnecting");
+        clearInterval(pingTimer);
+        pingTimer = null;
         ws.close(4000, "heartbeat timeout");
         return;
       }
