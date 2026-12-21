@@ -164,4 +164,51 @@ describe("applyAppearanceFontVariables", () => {
       else root.dataset.os = prevOs;
     }
   });
+
+  it("restores a 16px root font-size and compact chat lane gutters on mobile viewports", async () => {
+    const { page } = await import("vite-plus/test/browser");
+    const root = document.documentElement;
+    const prevStyle = root.getAttribute("style");
+    const prevOs = root.dataset.os;
+    const prevChatWidth = root.dataset.chatWidth;
+    const canvas = document.createElement("div");
+    canvas.setAttribute("data-chat-canvas", "");
+    const timeline = document.createElement("div");
+    timeline.className = "messages-timeline-scroll";
+    const composer = document.createElement("div");
+    composer.className = "chat-composer-lane";
+    canvas.append(timeline, composer);
+    document.body.append(canvas);
+    try {
+      root.style.removeProperty("font-size");
+      delete root.dataset.chatWidth;
+
+      await page.viewport(390, 844);
+      canvas.setAttribute("data-chat-narrow", "true");
+      canvas.setAttribute("data-chat-compact", "true");
+
+      root.dataset.os = "other";
+      expect(Number.parseFloat(getComputedStyle(root).fontSize)).toBe(16);
+      root.dataset.os = "windows";
+      expect(Number.parseFloat(getComputedStyle(root).fontSize)).toBe(16);
+
+      expect(Number.parseFloat(getComputedStyle(timeline).paddingInlineStart)).toBeCloseTo(12, 1);
+      expect(Number.parseFloat(getComputedStyle(timeline).paddingInlineEnd)).toBeCloseTo(12, 1);
+      expect(Number.parseFloat(getComputedStyle(composer).paddingInlineStart)).toBeCloseTo(12, 1);
+      expect(Number.parseFloat(getComputedStyle(composer).paddingInlineEnd)).toBeCloseTo(12, 1);
+
+      await page.viewport(850, 900);
+      canvas.removeAttribute("data-chat-compact");
+      expect(Number.parseFloat(getComputedStyle(timeline).paddingInlineStart)).toBeCloseTo(50, 1);
+      expect(Number.parseFloat(getComputedStyle(composer).paddingInlineStart)).toBeCloseTo(50, 1);
+    } finally {
+      canvas.remove();
+      if (prevStyle === null) root.removeAttribute("style");
+      else root.setAttribute("style", prevStyle);
+      if (prevOs === undefined) delete root.dataset.os;
+      else root.dataset.os = prevOs;
+      if (prevChatWidth === undefined) delete root.dataset.chatWidth;
+      else root.dataset.chatWidth = prevChatWidth;
+    }
+  });
 });
