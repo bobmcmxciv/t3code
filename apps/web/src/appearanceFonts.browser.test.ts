@@ -144,6 +144,7 @@ describe("applyAppearanceFontVariables", () => {
 
   it("calibrates fluid root font-size at 90% of prior OS baseline", async () => {
     const { page } = await import("vite-plus/test/browser");
+    const prevViewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1440, 900);
     const root = document.documentElement;
     const prevStyle = root.getAttribute("style");
@@ -162,11 +163,13 @@ describe("applyAppearanceFontVariables", () => {
       else root.setAttribute("style", prevStyle);
       if (prevOs === undefined) delete root.dataset.os;
       else root.dataset.os = prevOs;
+      await page.viewport(prevViewport.width, prevViewport.height);
     }
   });
 
   it("restores a 16px root font-size and compact chat lane gutters on mobile viewports", async () => {
     const { page } = await import("vite-plus/test/browser");
+    const prevViewport = { width: window.innerWidth, height: window.innerHeight };
     const root = document.documentElement;
     const prevStyle = root.getAttribute("style");
     const prevOs = root.dataset.os;
@@ -197,10 +200,34 @@ describe("applyAppearanceFontVariables", () => {
       expect(Number.parseFloat(getComputedStyle(composer).paddingInlineStart)).toBeCloseTo(12, 1);
       expect(Number.parseFloat(getComputedStyle(composer).paddingInlineEnd)).toBeCloseTo(12, 1);
 
-      await page.viewport(850, 900);
+      await page.viewport(700, 900);
       canvas.removeAttribute("data-chat-compact");
+      expect(Number.parseFloat(getComputedStyle(root).fontSize)).toBe(16);
+      expect(Number.parseFloat(getComputedStyle(timeline).paddingInlineStart)).toBeCloseTo(20, 1);
+      expect(Number.parseFloat(getComputedStyle(composer).paddingInlineStart)).toBeCloseTo(20, 1);
+
+      await page.viewport(850, 900);
+      root.dataset.os = "other";
+      expect(Number.parseFloat(getComputedStyle(root).fontSize)).toBeLessThan(16);
       expect(Number.parseFloat(getComputedStyle(timeline).paddingInlineStart)).toBeCloseTo(50, 1);
       expect(Number.parseFloat(getComputedStyle(composer).paddingInlineStart)).toBeCloseTo(50, 1);
+
+      await page.viewport(1440, 900);
+      root.dataset.os = "mac";
+      canvas.setAttribute("data-chat-compact", "true");
+      const compactGutter = Number.parseFloat(getComputedStyle(root).fontSize) * 0.75;
+      for (const chatWidth of [undefined, "wide", "full"] as const) {
+        if (chatWidth === undefined) delete root.dataset.chatWidth;
+        else root.dataset.chatWidth = chatWidth;
+        expect(Number.parseFloat(getComputedStyle(timeline).paddingInlineStart)).toBeCloseTo(
+          compactGutter,
+          1,
+        );
+        expect(Number.parseFloat(getComputedStyle(composer).paddingInlineStart)).toBeCloseTo(
+          compactGutter,
+          1,
+        );
+      }
     } finally {
       canvas.remove();
       if (prevStyle === null) root.removeAttribute("style");
@@ -209,6 +236,7 @@ describe("applyAppearanceFontVariables", () => {
       else root.dataset.os = prevOs;
       if (prevChatWidth === undefined) delete root.dataset.chatWidth;
       else root.dataset.chatWidth = prevChatWidth;
+      await page.viewport(prevViewport.width, prevViewport.height);
     }
   });
 });

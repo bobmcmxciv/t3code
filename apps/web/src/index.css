@@ -2785,7 +2785,7 @@ code {
     }
   }
   @media (min-width: 768px) and (max-width: 999.98px) {
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+    :root:where(:not([data-chat-width="wide"]):not([data-chat-width="full"]))
       [data-chat-canvas]:where(:not([data-chat-compact="true"]))
       .chat-composer-lane {
       padding-inline-start: calc(
@@ -2793,7 +2793,7 @@ code {
       );
       padding-inline-end: calc(env(safe-area-inset-right) + 50px + var(--chat-lane-inset-end, 0px));
     }
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+    :root:where(:not([data-chat-width="wide"]):not([data-chat-width="full"]))
       [data-chat-canvas]:where(:not([data-chat-compact="true"]))
       .messages-timeline-scroll {
       padding-inline-start: calc(
@@ -2805,7 +2805,7 @@ code {
     }
   }
   @media (min-width: 768px) {
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+    :root:where(:not([data-chat-width="wide"]):not([data-chat-width="full"]))
       [data-chat-canvas]:where([data-chat-narrow="true"]:not([data-chat-compact="true"]))
       .chat-composer-lane {
       padding-inline-start: calc(
@@ -2813,7 +2813,7 @@ code {
       );
       padding-inline-end: calc(env(safe-area-inset-right) + 50px + var(--chat-lane-inset-end, 0px));
     }
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
+    :root:where(:not([data-chat-width="wide"]):not([data-chat-width="full"]))
       [data-chat-canvas]:where([data-chat-narrow="true"]:not([data-chat-compact="true"]))
       .messages-timeline-scroll {
       padding-inline-start: calc(
@@ -2823,9 +2823,7 @@ code {
         50px + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px)
       );
     }
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
-      [data-chat-canvas]:where([data-chat-compact="true"])
-      .chat-composer-lane {
+    :root [data-chat-canvas]:where([data-chat-compact="true"]) .chat-composer-lane {
       padding-inline-start: calc(
         env(safe-area-inset-left) + 0.75rem + var(--chat-lane-inset-start, 0px)
       );
@@ -2833,9 +2831,7 @@ code {
         env(safe-area-inset-right) + 0.75rem + var(--chat-lane-inset-end, 0px)
       );
     }
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
-      [data-chat-canvas]:where([data-chat-compact="true"])
-      .messages-timeline-scroll {
+    :root [data-chat-canvas]:where([data-chat-compact="true"]) .messages-timeline-scroll {
       padding-inline-start: calc(
         0.75rem + var(--chat-lane-inset-start, 0px) - var(--chat-timeline-gutter, 0px)
       );
@@ -2845,9 +2841,7 @@ code {
     }
   }
   @media (max-height: 500px) and (pointer: coarse) {
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
-      [data-chat-canvas]
-      .chat-composer-lane {
+    :root [data-chat-canvas] .chat-composer-lane {
       padding-inline-start: calc(
         env(safe-area-inset-left) + 0.75rem + var(--chat-lane-inset-start, 0px)
       );
@@ -2855,9 +2849,7 @@ code {
         env(safe-area-inset-right) + 0.75rem + var(--chat-lane-inset-end, 0px)
       );
     }
-    :root:not([data-chat-width="wide"]):not([data-chat-width="full"])
-      [data-chat-canvas]
-      .messages-timeline-scroll {
+    :root [data-chat-canvas] .messages-timeline-scroll {
       padding-inline-start: calc(
         env(safe-area-inset-left) + 0.75rem + var(--chat-lane-inset-start, 0px) -
           var(--chat-timeline-gutter, 0px)
