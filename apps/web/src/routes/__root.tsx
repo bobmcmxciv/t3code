@@ -12,27 +12,15 @@ import {
 } from "@tanstack/react-router";
 import { msg, T, useGT, Var } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
-import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
-import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
-import { ThreadExportDialogHost } from "../components/chat/ThreadExportDialog";
-import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
-import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
-import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
-import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
-import { CreateGroupDialogHost } from "../components/CreateGroupDialog";
-import { LocalFolderPickerDialogHost } from "../components/LocalFolderPickerDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
-import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
-import { DevReplayHost } from "../components/DevReplayHost";
-import { FirstRunGate } from "../components/onboarding/FirstRunGate";
-import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDialog";
-import { RelayClientInstallDialog } from "../components/cloud/RelayClientInstallDialog";
 import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
+import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
+import { FirstRunGate } from "../components/onboarding/FirstRunGate";
 import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
@@ -42,7 +30,62 @@ import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoo
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
 import { CompanionMachinesCoordinator } from "../components/CompanionMachinesCoordinator";
 import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
-import { ThemeEditorHost } from "../components/settings/ThemeEditorHost";
+
+const CustomSnoozeDialogHost = lazy(() =>
+  import("../components/CustomSnoozeDialog").then((m) => ({ default: m.CustomSnoozeDialogHost })),
+);
+const GuestShareDialogHost = lazy(() =>
+  import("../components/chat/GuestShareControls").then((m) => ({ default: m.GuestShareDialogHost })),
+);
+const ThreadExportDialogHost = lazy(() =>
+  import("../components/chat/ThreadExportDialog").then((m) => ({
+    default: m.ThreadExportDialogHost,
+  })),
+);
+const ThreadWorkspaceDialogHost = lazy(() =>
+  import("../components/chat/ThreadWorkspaceDialog").then((m) => ({
+    default: m.ThreadWorkspaceDialogHost,
+  })),
+);
+const ThreadHandoffDialogHost = lazy(() =>
+  import("../components/chat/ThreadHandoffDialog").then((m) => ({
+    default: m.ThreadHandoffDialogHost,
+  })),
+);
+const AddProjectToMachineDialogHost = lazy(() =>
+  import("../components/AddProjectToMachineDialog").then((m) => ({
+    default: m.AddProjectToMachineDialogHost,
+  })),
+);
+const CreateGroupDialogHost = lazy(() =>
+  import("../components/CreateGroupDialog").then((m) => ({ default: m.CreateGroupDialogHost })),
+);
+const LocalFolderPickerDialogHost = lazy(() =>
+  import("../components/LocalFolderPickerDialog").then((m) => ({
+    default: m.LocalFolderPickerDialogHost,
+  })),
+);
+const WorktreeLayoutApprovalDialogHost = lazy(() =>
+  import("../components/WorktreeLayoutApprovalDialogHost").then((m) => ({
+    default: m.WorktreeLayoutApprovalDialogHost,
+  })),
+);
+const DevReplayHost = lazy(() =>
+  import("../components/DevReplayHost").then((m) => ({ default: m.DevReplayHost })),
+);
+const ConnectOnboardingDialog = lazy(() =>
+  import("../components/cloud/ConnectOnboardingDialog").then((m) => ({
+    default: m.ConnectOnboardingDialog,
+  })),
+);
+const RelayClientInstallDialog = lazy(() =>
+  import("../components/cloud/RelayClientInstallDialog").then((m) => ({
+    default: m.RelayClientInstallDialog,
+  })),
+);
+const ThemeEditorHost = lazy(() =>
+  import("../components/settings/ThemeEditorHost").then((m) => ({ default: m.ThemeEditorHost })),
+);
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { Button } from "../components/ui/button";
 import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";
@@ -205,26 +248,28 @@ function RootRouteBranch() {
         </>
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
-      <RelayClientInstallDialog />
-      <ConnectOnboardingDialog />
-      <SshPasswordPromptDialog />
       <SnapShotCoordinator />
       <ReopenClosedViewShortcut />
       <ConfirmDialogHost />
-      <WorktreeLayoutApprovalDialogHost />
-      <CustomSnoozeDialogHost />
-      <GuestShareDialogHost />
-      <ThreadExportDialogHost />
-      <ThreadHandoffDialogHost />
-      <ThreadWorkspaceDialogHost />
       <ProjectCloneToastCoordinator />
       <ConnectDeviceApprovalCoordinator />
       <CompanionMachinesCoordinator />
-      <AddProjectToMachineDialogHost />
-      <CreateGroupDialogHost />
-      <LocalFolderPickerDialogHost />
-      <UseInAnotherAppDialogHost />
-      {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}
+      <Suspense fallback={null}>
+        <RelayClientInstallDialog />
+        <ConnectOnboardingDialog />
+        <SshPasswordPromptDialog />
+        <WorktreeLayoutApprovalDialogHost />
+        <CustomSnoozeDialogHost />
+        <GuestShareDialogHost />
+        <ThreadExportDialogHost />
+        <ThreadHandoffDialogHost />
+        <ThreadWorkspaceDialogHost />
+        <AddProjectToMachineDialogHost />
+        <CreateGroupDialogHost />
+        <LocalFolderPickerDialogHost />
+        <UseInAnotherAppDialogHost />
+        {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}
+      </Suspense>
     </>
   );
   const appShell = (
@@ -257,7 +302,9 @@ function RootRouteBranch() {
         </FirstRunGate>
       )}
       {/* Above both shells and the router, so drafts survive navigation, including to /welcome. */}
-      <ThemeEditorHost />
+      <Suspense fallback={null}>
+        <ThemeEditorHost />
+      </Suspense>
     </>
   );
 }

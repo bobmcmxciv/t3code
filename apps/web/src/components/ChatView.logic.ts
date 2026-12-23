@@ -361,10 +361,21 @@ export type HeldThreadTimeline<T extends readonly unknown[]> = {
   entries: T;
 };
 
-const MAX_REMEMBERED_THREAD_TIMELINES = 16;
+const MAX_REMEMBERED_THREAD_TIMELINES = 6;
+const HIDDEN_REMEMBERED_THREAD_TIMELINES = 2;
 
 let rememberedThreadTimelines = new Map<string, HeldThreadTimeline<readonly unknown[]>>();
 let rememberedThreadTimelineOrder: string[] = [];
+
+function trimRememberedThreadTimelineMap(maxEntries: number): void {
+  const limit = Math.max(0, maxEntries);
+  while (rememberedThreadTimelineOrder.length > limit) {
+    const evicted = rememberedThreadTimelineOrder.shift();
+    if (evicted !== undefined) {
+      rememberedThreadTimelines.delete(evicted);
+    }
+  }
+}
 
 function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown[]>): void {
   if (held.threadKey === null) {
@@ -375,12 +386,7 @@ function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown
     ...rememberedThreadTimelineOrder.filter((key) => key !== held.threadKey),
     held.threadKey,
   ];
-  while (rememberedThreadTimelineOrder.length > MAX_REMEMBERED_THREAD_TIMELINES) {
-    const evicted = rememberedThreadTimelineOrder.shift();
-    if (evicted !== undefined) {
-      rememberedThreadTimelines.delete(evicted);
-    }
-  }
+  trimRememberedThreadTimelineMap(MAX_REMEMBERED_THREAD_TIMELINES);
 }
 
 export function rememberReadyThreadTimeline<T extends readonly unknown[]>(
@@ -401,9 +407,23 @@ export function peekRememberedThreadTimeline<T extends readonly unknown[]>(
   return (rememberedThreadTimelines.get(threadKey)?.entries as T | undefined) ?? null;
 }
 
+export function trimRememberedThreadTimelines(
+  maxKeep = HIDDEN_REMEMBERED_THREAD_TIMELINES,
+): void {
+  trimRememberedThreadTimelineMap(maxKeep);
+}
+
 export function resetHeldThreadTimeline(): void {
   rememberedThreadTimelines = new Map();
   rememberedThreadTimelineOrder = [];
+}
+
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      trimRememberedThreadTimelines(HIDDEN_REMEMBERED_THREAD_TIMELINES);
+    }
+  });
 }
 
 export function resolveThreadSwitchTimeline<T extends readonly unknown[]>(input: {

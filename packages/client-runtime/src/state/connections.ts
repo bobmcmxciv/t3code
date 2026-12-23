@@ -69,7 +69,10 @@ export function createEnvironmentCatalogAtoms<R, E>(
     Stream.unwrap(
       EnvironmentRegistry.EnvironmentRegistry.pipe(
         Effect.map((registry) =>
-          SubscriptionRef.changes(registry.entries).pipe(
+          Stream.concat(
+            Stream.fromEffect(SubscriptionRef.get(registry.entries)),
+            SubscriptionRef.changes(registry.entries),
+          ).pipe(
             Stream.map((entries) => ({
               isReady: true,
               entries,

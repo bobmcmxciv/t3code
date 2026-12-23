@@ -35,6 +35,8 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import { classifyLongRunningThread } from "@t3tools/client-runtime/state/thread-long-running";
+import { readScheduledTasksByScopedThread } from "../state/scheduledTasks";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -95,6 +97,7 @@ export function useThreadActionMenu(input: {
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    setThreadLongTaskCategory,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -135,7 +138,11 @@ export function useThreadActionMenu(input: {
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,
+      longTaskCategory: configLoaded,
     };
+    const longTaskClassification = classifyLongRunningThread(thread, {
+      scheduledTasksByScopedThread: readScheduledTasksByScopedThread(),
+    });
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
     const items = buildThreadActionMenuItems({
@@ -146,6 +153,7 @@ export function useThreadActionMenu(input: {
       branch: thread.branch ?? null,
       projectFilter: null,
       isPinned: thread.pinnedAt != null,
+      isLongOrScheduled: longTaskClassification.isLongOrScheduled,
       isSettled: supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -258,6 +266,12 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
+        case "long-task:include":
+        case "long-task:exclude":
+          await reportFailure(m(msg("Failed to update thread category")), () =>
+            setThreadLongTaskCategory(threadRef, action === "long-task:include"),
+          );
+          return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>

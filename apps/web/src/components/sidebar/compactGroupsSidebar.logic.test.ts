@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { UNASSIGNED_GROUP_PROJECT_ID } from "../../lib/unassignedGroupDraft";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
+  buildCompactLongRunningSlice,
   buildCompactRecentSlice,
   groupAllThreadsIntoCompactGroups,
   RECENT_THREADS_DEFAULT_LIMIT,
@@ -123,6 +124,69 @@ describe("compactGroupsSidebar.logic", () => {
     expect(res.hiddenCount).toBe(0);
   });
 
+  it("excludes long-running and scheduled threads from Recent when separated into their own collapsible category", () => {
+    const cron1 = makeThread("cron-1", "p1", "2026-12-12T20:00:00.000Z");
+    const long1 = makeThread("long-1", "p1", "2026-12-12T19:00:00.000Z");
+    const fresh1 = makeThread("fresh-1", "p1", "2026-12-12T18:00:00.000Z");
+    const fresh2 = makeThread("fresh-2", "p2", "2026-12-12T17:00:00.000Z");
+
+    const res = buildCompactRecentSlice({
+      pinnedThreads: [],
+      activeThreads: [cron1, long1, fresh1],
+      settledThreads: [fresh2],
+      excludedThreadKeys: new Set(["env-1:cron-1", "env-1:long-1"]),
+      expanded: false,
+    });
+    expect(res.visibleThreads.map((t) => t.id)).toEqual(["fresh-1", "fresh-2"]);
+    expect(res.totalCount).toBe(2);
+  });
+
+  it("builds a collapsible Long & Scheduled slice that preserves the active route thread when collapsed and rolls up attention badges", () => {
+    const olderLong = makeThread("long-older", "p1", "2026-12-11T10:00:00.000Z");
+    const newerCron = makeThread("cron-newer", "p1", "2026-12-12T19:00:00.000Z");
+    const pinnedLong = {
+      ...makeThread("pinned-long", "p2", "2026-12-10T09:00:00.000Z"),
+      pinnedAt: "2026-12-10T09:05:00.000Z",
+    } as EnvironmentThreadShell;
+
+    const statusById: Record<string, "working" | "approval" | "ready"> = {
+      "long-older": "ready",
+      "cron-newer": "working",
+      "pinned-long": "approval",
+    };
+
+    const collapsedIdle = buildCompactLongRunningSlice({
+      threads: [olderLong, newerCron, pinnedLong],
+      collapsed: true,
+      activeRouteThreadKey: null,
+      resolveStatus: (t) => statusById[t.id] ?? "ready",
+    });
+    expect(collapsedIdle.totalCount).toBe(3);
+    expect(collapsedIdle.visibleThreads).toEqual([]);
+    expect(collapsedIdle.workingCount).toBe(1);
+    expect(collapsedIdle.attentionCount).toBe(1);
+
+    const collapsedViewingCron = buildCompactLongRunningSlice({
+      threads: [olderLong, newerCron, pinnedLong],
+      collapsed: true,
+      activeRouteThreadKey: "env-1:cron-newer",
+      resolveStatus: (t) => statusById[t.id] ?? "ready",
+    });
+    expect(collapsedViewingCron.visibleThreads.map((t) => t.id)).toEqual(["cron-newer"]);
+
+    const expanded = buildCompactLongRunningSlice({
+      threads: [olderLong, newerCron, pinnedLong],
+      collapsed: false,
+      activeRouteThreadKey: null,
+      resolveStatus: (t) => statusById[t.id] ?? "ready",
+    });
+    expect(expanded.visibleThreads.map((t) => t.id)).toEqual([
+      "pinned-long",
+      "cron-newer",
+      "long-older",
+    ]);
+  });
+
   it("groups active and settled threads into their corresponding project groups sorted by recency", () => {
     const g1 = makeGroup("p1", "Alpha");
     const g2 = makeGroup("p2", "Beta");
@@ -224,12 +288,20 @@ describe("compactGroupsSidebar.logic", () => {
     ).toBe("settled");
   });
 
-  it("selects unique threads belonging to a project group for batch archiving", () => {
+  it("selects unique threads belonging to a project group for batch archiving and excludes long-running keys from compact group buckets", () => {
     const g1 = makeGroup("p1", "Alpha");
     const t1 = makeThread("a1", "p1", "2026-11-28T01:00:00.000Z");
+    const tLong = makeThread("long-1", "p1", "2026-11-29T01:00:00.000Z");
     const t2 = makeThread("b1", "p2", "2026-11-28T01:00:00.000Z");
-    const selected = selectThreadsInProjectGroup(g1, [t1, t2, t1]);
-    expect(selected.map((t) => t.id)).toEqual(["a1"]);
+    const selected = selectThreadsInProjectGroup(g1, [t1, tLong, t2, t1]);
+    expect(selected.map((t) => t.id)).toEqual(["a1", "long-1"]);
+
+    const buckets = groupAllThreadsIntoCompactGroups(
+      [g1],
+      [t1, tLong],
+      new Set([`${tLong.environmentId}:${tLong.id}`]),
+    );
+    expect(buckets[0]?.threads.map((t) => t.id)).toEqual(["a1"]);
   });
 
   describe("resolveCompactNewThreadTarget", () => {

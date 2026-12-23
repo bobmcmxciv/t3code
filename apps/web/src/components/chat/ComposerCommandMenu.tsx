@@ -24,7 +24,7 @@ import {
   UserRoundIcon,
   type LucideIcon,
 } from "lucide-react";
-import { msg, useGT, useMessages, type Msg } from "gt-react";
+import { msg, useGT, useLocale, useMessages, type Msg } from "gt-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../composer-logic";
@@ -84,6 +84,8 @@ export type ComposerCommandItem =
       thread: ScopedThreadRef;
       label: string;
       description: string;
+      isCurrentProject?: boolean;
+      projectTitle?: string | null;
     }
   | {
       id: string;
@@ -127,6 +129,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   onSelect: (item: ComposerCommandItem) => void;
 }) {
   const gt = useGT();
+  const isZhLocale = useLocale().toLowerCase().startsWith("zh");
   const m = useMessages();
   const listRef = useRef<HTMLDivElement>(null);
   const highlightScrollTopRef = useRef<number | null>(null);
@@ -279,6 +282,65 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                   ));
                 }
               }
+              if (props.triggerKind === "pull-request") {
+                const sections: Array<{
+                  readonly key: string;
+                  readonly groupKey: string;
+                  readonly label: string;
+                  readonly items: ComposerCommandItem[];
+                }> = [];
+                for (const item of props.items) {
+                  const meta =
+                    item.type === "thread"
+                      ? item.isCurrentProject
+                        ? {
+                            key: "current-project-threads",
+                            label: isZhLocale ? "本项目会话" : gt`Current project threads`,
+                          }
+                        : {
+                            key: "other-threads",
+                            label: isZhLocale ? "其他项目会话" : gt`Other threads`,
+                          }
+                      : {
+                          key: "pull-requests",
+                          label: isZhLocale ? "合并请求 (PR)" : gt`Pull requests`,
+                        };
+                  const prev = sections.at(-1);
+                  if (prev && prev.groupKey === meta.key) {
+                    prev.items.push(item);
+                  } else {
+                    sections.push({
+                      key: `${meta.key}:${sections.length}`,
+                      groupKey: meta.key,
+                      label: meta.label,
+                      items: [item],
+                    });
+                  }
+                }
+                if (sections.length > 0) {
+                  return sections.map((section) => (
+                    <CommandGroup key={section.key}>
+                      <CommandGroupLabel>{section.label}</CommandGroupLabel>
+                      {section.items.map((item) => (
+                        <ComposerCommandMenuItem
+                          key={item.id}
+                          optionId={composerSuggestionOptionId(props.listId, item.id)}
+                          item={item}
+                          triggerKind={props.triggerKind}
+                          resolvedTheme={props.resolvedTheme}
+                          isActive={props.activeItemId === item.id}
+                          descriptionDismissed={
+                            props.activeItemId === item.id && descriptionDismissed
+                          }
+                          onDescriptionDismissedChange={setDescriptionDismissed}
+                          onHighlight={props.onHighlightedItemChange}
+                          onSelect={props.onSelect}
+                        />
+                      ))}
+                    </CommandGroup>
+                  ));
+                }
+              }
               return (
                 <CommandGroup>
                   {props.items.map((item) => (
@@ -306,7 +368,9 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                 ? props.triggerKind === "skill" || props.triggerKind === "slash-command"
                   ? gt`Searching workspace skills...`
                   : props.triggerKind === "pull-request"
-                    ? gt`Finding pull request...`
+                    ? isZhLocale
+                      ? "正在检索会话..."
+                      : gt`Finding threads...`
                     : gt`Searching workspace files...`
                 : (props.emptyStateText ??
                   (props.triggerKind === "skill"

@@ -43,6 +43,177 @@ export function isModelCostUnknown(model: ModelTotals): boolean {
   return model.records > 0 && model.unpricedRecords >= model.records;
 }
 
+export interface MergedModelProviderShare {
+  readonly provider: UsageProviderKind;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+}
+
+export interface MergedModelTotals extends ModelTotals {
+  /** Distinct contributing providers ordered by share for the active metric. */
+  readonly providers: readonly UsageProviderKind[];
+  /** Per-provider totals within this canonical model for stacked share bars. */
+  readonly byProvider: readonly MergedModelProviderShare[];
+  /** Original (provider, model) rows merged into this canonical model. */
+  readonly sources: readonly ModelTotals[];
+}
+
+const MODEL_EFFORT_ROUTING_SUFFIX =
+  /(?:-(?:extra-low|low|medium|high|xhigh|tiered|thinking|control|agent|orchestrator|trial))+$/;
+
+/**
+ * Normalizes a model ID across provider/channel prefixes and effort/routing variants so the same
+ * underlying model from multiple channels (e.g. Claude Code, Antigravity, and Pi) merges cleanly.
+ */
+export function canonicalUsageModelId(model: string): string {
+  const trimmed = model.trim();
+  if (trimmed.length === 0) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (lower === "tools/summaries") return "Tools/summaries";
+
+  let normalized = lower;
+  const bracket = normalized.indexOf("[");
+  if (bracket !== -1) normalized = normalized.slice(0, bracket);
+  const slash = normalized.lastIndexOf("/");
+  if (slash !== -1) normalized = normalized.slice(slash + 1);
+  if (normalized.length === 0) return trimmed;
+
+  const stripped = normalized.replace(MODEL_EFFORT_ROUTING_SUFFIX, "");
+  if (stripped.length > 0) normalized = stripped;
+
+  if (normalized === "antigravity-model-1535" || normalized === "gemini-neon") {
+    return "gemini-4-neon";
+  }
+  if (normalized === "gemini-4-helium") {
+    return "gemini-helium";
+  }
+  if (normalized === "grok-4.7-build") {
+    return "grok-4.7";
+  }
+  if (normalized.startsWith("claude-")) {
+    const dashed = normalized.replaceAll(".", "-");
+    const reordered = dashed.replace(
+      /^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable|mythos)(?:-\d{8})?$/,
+      "claude-$2-$1",
+    );
+    return reordered.replace(/-\d{8}$/, "");
+  }
+  return normalized;
+}
+
+/**
+ * Merges model usage rows that refer to the same canonical model across different providers and
+ * channel prefixes/effort variants. Preserves contributing `sources` and per-provider totals.
+ */
+export function mergeModelsByCanonicalName(
+  models: readonly ModelTotals[],
+  metric: "cost" | "tokens" = "cost",
+): readonly MergedModelTotals[] {
+  const grouped = new Map<
+    string,
+    {
+      model: string;
+      costUsd: number;
+      totalTokens: number;
+      tokens: {
+        uncachedInputTokens: number;
+        cachedInputTokens: number;
+        cacheCreationTokens: number;
+        outputTokens: number;
+        reasoningTokens: number;
+      };
+      records: number;
+      unpricedRecords: number;
+      unpricedTokens: number;
+      costShare: number;
+      tokenShare: number;
+      byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+      sources: ModelTotals[];
+    }
+  >();
+
+  for (const entry of models) {
+    const canonical = canonicalUsageModelId(entry.model);
+    let acc = grouped.get(canonical);
+    if (acc === undefined) {
+      acc = {
+        model: canonical,
+        costUsd: 0,
+        totalTokens: 0,
+        tokens: {
+          uncachedInputTokens: 0,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        },
+        records: 0,
+        unpricedRecords: 0,
+        unpricedTokens: 0,
+        costShare: 0,
+        tokenShare: 0,
+        byProvider: new Map(),
+        sources: [],
+      };
+      grouped.set(canonical, acc);
+    }
+    acc.costUsd += entry.costUsd;
+    acc.totalTokens += entry.totalTokens;
+    acc.tokens.uncachedInputTokens += entry.tokens.uncachedInputTokens;
+    acc.tokens.cachedInputTokens += entry.tokens.cachedInputTokens;
+    acc.tokens.cacheCreationTokens += entry.tokens.cacheCreationTokens;
+    acc.tokens.outputTokens += entry.tokens.outputTokens;
+    acc.tokens.reasoningTokens += entry.tokens.reasoningTokens;
+    acc.records += entry.records;
+    acc.unpricedRecords += entry.unpricedRecords;
+    acc.unpricedTokens += entry.unpricedTokens;
+    acc.costShare += entry.costShare;
+    acc.tokenShare += entry.tokenShare;
+    const providerTotals = acc.byProvider.get(entry.provider) ?? { costUsd: 0, totalTokens: 0 };
+    providerTotals.costUsd += entry.costUsd;
+    providerTotals.totalTokens += entry.totalTokens;
+    acc.byProvider.set(entry.provider, providerTotals);
+    acc.sources.push(entry);
+  }
+
+  const compare = (
+    left: { readonly costUsd: number; readonly totalTokens: number },
+    right: { readonly costUsd: number; readonly totalTokens: number },
+  ) =>
+    metric === "tokens"
+      ? right.totalTokens - left.totalTokens || right.costUsd - left.costUsd
+      : right.costUsd - left.costUsd || right.totalTokens - left.totalTokens;
+
+  return [...grouped.values()]
+    .map((acc): MergedModelTotals => {
+      const byProvider: MergedModelProviderShare[] = [...acc.byProvider.entries()]
+        .map(([provider, totals]) => ({
+          provider,
+          costUsd: totals.costUsd,
+          totalTokens: totals.totalTokens,
+        }))
+        .sort(compare);
+      const sources = [...acc.sources].sort(compare);
+      const providers = byProvider.map((entry) => entry.provider);
+      return {
+        model: acc.model,
+        provider: providers[0] ?? sources[0]!.provider,
+        providers,
+        byProvider,
+        sources,
+        costUsd: acc.costUsd,
+        totalTokens: acc.totalTokens,
+        tokens: { ...acc.tokens },
+        records: acc.records,
+        unpricedRecords: acc.unpricedRecords,
+        unpricedTokens: acc.unpricedTokens,
+        costShare: acc.costShare,
+        tokenShare: acc.tokenShare,
+      };
+    })
+    .sort(compare);
+}
+
 export interface DailyTotals {
   readonly day: string;
   readonly costUsd: number;

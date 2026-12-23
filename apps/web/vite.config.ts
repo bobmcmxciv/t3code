@@ -520,6 +520,34 @@ export default defineConfig(({ command, mode }) => {
       rolldownOptions: {
         input: ["index.html", "epub-preview.html"],
         output: {
+          // Group stable core vendor runtimes without dragging lazy-only dependencies into
+          // initial load (`includeDependenciesRecursively: false`), keeping chunkCycleGuardPlugin()
+          // as a hard build-time cycle gate.
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [
+              {
+                name: "vendor-react",
+                test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                priority: 40,
+              },
+              {
+                name: "vendor-tanstack",
+                test: /[\\/]node_modules[\\/]@tanstack[\\/](?:react-router|router-core|history|react-store|store)[\\/]/,
+                priority: 35,
+              },
+              {
+                name: "vendor-effect",
+                test: /[\\/]node_modules[\\/](?:effect|@effect)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: "vendor-xterm",
+                test: /[\\/]node_modules[\\/]@xterm[\\/]/,
+                priority: 25,
+              },
+            ],
+          },
           // PDF.js resolves decoder modules and ICC data relative to wasmUrl.
           assetFileNames: (asset) =>
             asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))

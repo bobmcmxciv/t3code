@@ -36,7 +36,13 @@ import {
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
 } from "@t3tools/client-runtime/state/thread-sort";
-import { isListedThreadLineage, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
+import { classifyLongRunningThread } from "@t3tools/client-runtime/state/thread-long-running";
+import {
+  isListedThreadLineage,
+  type EnvironmentId,
+  type ProjectId,
+  type ScheduledTask,
+} from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import type { MenuAction } from "@react-native-menu/menu";
 
@@ -426,20 +432,34 @@ export function getThreadListV2OrderedSection(input: {
   readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly longRunningShelfEnabled?: boolean;
+  readonly scheduledTasksByScopedThread?: ReadonlyMap<string, ReadonlyArray<ScheduledTask>>;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const excludeLongRunning =
+    input.longRunningShelfEnabled === true || input.scheduledTasksByScopedThread !== undefined;
   const threads = input.threads.filter((thread) => {
     if (thread.archivedAt !== null || !isListedThreadLineage(thread.lineage)) return false;
-    if (
+    const isSettledThread =
       (input.settlementEnvironmentIds?.has(thread.environmentId) ?? true) &&
       thread.settledOverride === "settled" &&
-      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true
-    ) {
+      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
+    if (isSettledThread) {
       return false;
     }
     if (
       (input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true) &&
       effectiveSnoozed(thread, { now: input.now })
+    ) {
+      return false;
+    }
+    if (
+      excludeLongRunning &&
+      classifyLongRunningThread(thread, {
+        scheduledTasksByScopedThread: input.scheduledTasksByScopedThread,
+        nowMs: Date.parse(input.now),
+        isSettled: false,
+      }).isLongOrScheduled
     ) {
       return false;
     }
@@ -461,6 +481,7 @@ export interface ThreadListV2Item {
   readonly variant: "card" | "slim";
   readonly snoozed: boolean;
   readonly pinned: boolean;
+  readonly longRunning?: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
 }
@@ -472,6 +493,9 @@ export interface ThreadListV2Layout {
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly workingCount: number;
   readonly workingShelfHeaderIndex: number | null;
+  readonly longRunningCount: number;
+  readonly longRunningShelfHeaderIndex: number | null;
+  readonly longRunningShelfEndIndex?: number | null;
   readonly snoozedCount: number;
   readonly snoozedShelfHeaderIndex: number | null;
   readonly settledCount: number;
@@ -512,6 +536,14 @@ export interface ThreadListV2WorkingShelfListItem {
   readonly disabled: boolean;
 }
 
+export interface ThreadListV2LongRunningShelfListItem {
+  readonly type: "v2-long-running-shelf";
+  readonly key: "v2-long-running-shelf";
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly disabled: boolean;
+}
+
 export interface ThreadListV2SnoozedShelfListItem {
   readonly type: "v2-snoozed-shelf";
   readonly key: "v2-snoozed-shelf";
@@ -533,6 +565,7 @@ export type ThreadListV2ListItem =
   | ThreadListV2ThreadListItem
   | ThreadListV2PendingListItem
   | ThreadListV2WorkingShelfListItem
+  | ThreadListV2LongRunningShelfListItem
   | ThreadListV2SnoozedShelfListItem
   | ThreadListV2SettledShelfListItem;
 
@@ -543,6 +576,7 @@ export function isThreadListV2ListItem(value: {
     value.type === "v2-thread" ||
     value.type === "v2-pending" ||
     value.type === "v2-working-shelf" ||
+    value.type === "v2-long-running-shelf" ||
     value.type === "v2-snoozed-shelf" ||
     value.type === "v2-settled-shelf"
   );
@@ -562,6 +596,7 @@ export function threadListV2ListItemsAreEqual(
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
+        previous.item.longRunning === item.item.longRunning &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
@@ -582,6 +617,13 @@ export function threadListV2ListItemsAreEqual(
     case "v2-working-shelf":
       return (
         previous.type === "v2-working-shelf" &&
+        previous.count === item.count &&
+        previous.expanded === item.expanded &&
+        previous.disabled === item.disabled
+      );
+    case "v2-long-running-shelf":
+      return (
+        previous.type === "v2-long-running-shelf" &&
         previous.count === item.count &&
         previous.expanded === item.expanded &&
         previous.disabled === item.disabled
@@ -632,6 +674,10 @@ export function buildThreadListV2ListItems(input: {
   readonly workingCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
+  readonly longRunningCount?: number;
+  readonly longRunningShelfExpanded?: boolean;
+  readonly longRunningShelfHeaderIndex?: number | null;
+  readonly longRunningShelfEndIndex?: number | null;
   readonly snoozedCount?: number;
   readonly snoozedShelfExpanded?: boolean;
   readonly snoozedShelfHeaderIndex?: number | null;
@@ -687,15 +733,41 @@ export function buildThreadListV2ListItems(input: {
   }));
   const workingCount = input.workingCount ?? 0;
   const workingShelfHeaderIndex = input.workingShelfHeaderIndex ?? null;
+  const longRunningCount = input.longRunningCount ?? 0;
+  const longRunningShelfHeaderIndex = input.longRunningShelfHeaderIndex ?? null;
+  const longRunningShelfEndIndex = input.longRunningShelfEndIndex ?? null;
   const snoozedCount = input.snoozedCount ?? 0;
   const snoozedShelfHeaderIndex = input.snoozedShelfHeaderIndex ?? null;
   const settledCount = input.settledCount ?? 0;
   const settledShelfHeaderIndex = input.settledShelfHeaderIndex ?? null;
   const snoozedEnd = settledShelfHeaderIndex ?? threadItems.length;
-  const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
+  const topLongRunning =
+    longRunningShelfHeaderIndex !== null &&
+    longRunningShelfEndIndex !== null &&
+    longRunningCount > 0;
+  const longRunningEnd = topLongRunning
+    ? longRunningShelfEndIndex
+    : (snoozedShelfHeaderIndex ?? snoozedEnd);
+  const workingEnd = topLongRunning
+    ? (snoozedShelfHeaderIndex ?? snoozedEnd)
+    : (longRunningShelfHeaderIndex ?? longRunningEnd);
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
-  const result: ThreadListV2ListItem[] = [...pendingItems, ...threadItems.slice(0, activeEnd)];
   const shelfDisabled = input.shelfPreferencesLoading === true;
+  const result: ThreadListV2ListItem[] = [...pendingItems];
+  if (topLongRunning) {
+    result.push(...threadItems.slice(0, longRunningShelfHeaderIndex));
+    result.push({
+      type: "v2-long-running-shelf",
+      key: "v2-long-running-shelf",
+      count: longRunningCount,
+      expanded: input.longRunningShelfExpanded === true,
+      disabled: shelfDisabled,
+    });
+    result.push(...threadItems.slice(longRunningShelfHeaderIndex, longRunningShelfEndIndex));
+    result.push(...threadItems.slice(longRunningShelfEndIndex, activeEnd));
+  } else {
+    result.push(...threadItems.slice(0, activeEnd));
+  }
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({
       type: "v2-working-shelf",
@@ -705,6 +777,16 @@ export function buildThreadListV2ListItems(input: {
       disabled: shelfDisabled,
     });
     result.push(...threadItems.slice(workingShelfHeaderIndex, workingEnd));
+  }
+  if (!topLongRunning && longRunningShelfHeaderIndex !== null && longRunningCount > 0) {
+    result.push({
+      type: "v2-long-running-shelf",
+      key: "v2-long-running-shelf",
+      count: longRunningCount,
+      expanded: input.longRunningShelfExpanded === true,
+      disabled: shelfDisabled,
+    });
+    result.push(...threadItems.slice(longRunningShelfHeaderIndex, longRunningEnd));
   }
   if (snoozedShelfHeaderIndex !== null && snoozedCount > 0) {
     result.push({
@@ -775,6 +857,9 @@ export function buildThreadListV2Items(input: {
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
+  readonly longRunningShelfEnabled?: boolean;
+  readonly longRunningShelfExpanded?: boolean;
+  readonly scheduledTasksByScopedThread?: ReadonlyMap<string, ReadonlyArray<ScheduledTask>>;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
   readonly snoozedShelfExpanded?: boolean;
@@ -805,9 +890,14 @@ export function buildThreadListV2Items(input: {
     : null;
 
   const workingShelfEnabled = input.workingShelfEnabled === true;
+  const longRunningShelfActive =
+    input.longRunningShelfEnabled === true ||
+    input.longRunningShelfExpanded !== undefined ||
+    input.scheduledTasksByScopedThread !== undefined;
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
+  const longRunning: EnvironmentThreadShell[] = [];
   const settled: EnvironmentThreadShell[] = [];
   const snoozed: EnvironmentThreadShell[] = [];
   let nextSnoozeWakeAt: string | null = null;
@@ -858,7 +948,18 @@ export function buildThreadListV2Items(input: {
     }
     const hasQueuedMessages =
       queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
-    if (supportsSettlement && thread.settledOverride === "settled" && !hasQueuedMessages) {
+    const isSettledThread =
+      supportsSettlement && thread.settledOverride === "settled" && !hasQueuedMessages;
+    if (
+      longRunningShelfActive &&
+      classifyLongRunningThread(thread, {
+        scheduledTasksByScopedThread: input.scheduledTasksByScopedThread,
+        nowMs,
+        isSettled: isSettledThread,
+      }).isLongOrScheduled
+    ) {
+      longRunning.push(thread);
+    } else if (isSettledThread) {
       settled.push(thread);
     } else if (thread.pinnedAt != null) {
       pinned.push(thread);
@@ -900,6 +1001,9 @@ export function buildThreadListV2Items(input: {
       listedSettledThreads: [],
       workingCount: 0,
       workingShelfHeaderIndex: null,
+      longRunningCount: 0,
+      longRunningShelfHeaderIndex: null,
+      longRunningShelfEndIndex: null,
       snoozedCount: 0,
       snoozedShelfHeaderIndex: null,
       settledCount: 0,
@@ -913,6 +1017,10 @@ export function buildThreadListV2Items(input: {
     ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
     : applyPendingThreadOrder(sortThreadsForListV2(active), "active", pending);
   const orderedWorking = sortWorkingThreadsBySend(working);
+  const orderedLongRunning = [
+    ...sortPinnedThreadsByOrderKey(longRunning.filter((thread) => thread.pinnedAt != null)),
+    ...sortThreadsForListV2(longRunning.filter((thread) => thread.pinnedAt == null)),
+  ];
   const orderedSnoozed = [...snoozed].sort(
     (left, right) =>
       parseTimestampMs(left.snoozedUntil ?? "") - parseTimestampMs(right.snoozedUntil ?? ""),
@@ -922,6 +1030,12 @@ export function buildThreadListV2Items(input: {
     input.workingShelfExpanded === true
       ? orderedWorking
       : orderedWorking.filter(
+          (thread) => `${thread.environmentId}:${thread.id}` === selectedThreadKey,
+        );
+  const visibleLongRunning =
+    input.longRunningShelfExpanded === true
+      ? orderedLongRunning
+      : orderedLongRunning.filter(
           (thread) => `${thread.environmentId}:${thread.id}` === selectedThreadKey,
         );
   const visibleSnoozed =
@@ -970,6 +1084,19 @@ export function buildThreadListV2Items(input: {
       isLast: false,
     });
   }
+  const longRunningShelfHeaderIndex = orderedLongRunning.length > 0 ? items.length : null;
+  for (const thread of visibleLongRunning) {
+    items.push({
+      thread,
+      variant: "card",
+      snoozed: false,
+      pinned: thread.pinnedAt != null,
+      longRunning: true,
+      wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+      isLast: false,
+    });
+  }
+  const longRunningShelfEndIndex = orderedLongRunning.length > 0 ? items.length : null;
   for (const thread of orderedActive) {
     items.push({
       thread,
@@ -1023,6 +1150,9 @@ export function buildThreadListV2Items(input: {
     listedSettledThreads: listedSettled,
     workingCount: orderedWorking.length,
     workingShelfHeaderIndex,
+    longRunningCount: orderedLongRunning.length,
+    longRunningShelfHeaderIndex,
+    longRunningShelfEndIndex,
     snoozedCount: orderedSnoozed.length,
     snoozedShelfHeaderIndex,
     settledCount: settledTotal,

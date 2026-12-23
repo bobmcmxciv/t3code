@@ -90,4 +90,33 @@ describe("buildThreadActionMenuItems", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
   });
+
+  it("toggles long-running task category action for unsettled threads and disables it when read-only", () => {
+    const includeItems = buildThreadActionMenuItems({
+      ...baseState,
+      isLongOrScheduled: false,
+      supports: { ...baseState.supports, longTaskCategory: true },
+    });
+    expect(includeItems.map((item) => item.id)).toContain("long-task:include");
+    expect(includeItems.map((item) => item.id)).not.toContain("long-task:exclude");
+
+    const excludeReadOnlyItems = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      isLongOrScheduled: true,
+      supports: { ...baseState.supports, longTaskCategory: true },
+    });
+    const excludeItem = excludeReadOnlyItems.find((item) => item.id === "long-task:exclude");
+    expect(excludeItem).toBeDefined();
+    expect(excludeItem?.disabled).toBe(true);
+
+    const settledItems = buildThreadActionMenuItems({
+      ...baseState,
+      isSettled: true,
+      isLongOrScheduled: true,
+      supports: { ...baseState.supports, longTaskCategory: true },
+    });
+    expect(settledItems.map((item) => item.id)).not.toContain("long-task:include");
+    expect(settledItems.map((item) => item.id)).not.toContain("long-task:exclude");
+  });
 });

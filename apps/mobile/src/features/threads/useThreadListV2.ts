@@ -83,6 +83,9 @@ export function useThreadListV2(input: {
   readonly shelfPreferencesLoaded: boolean;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
+  readonly longRunningShelfEnabled?: boolean;
+  readonly longRunningShelfExpanded?: boolean;
+  readonly scheduledTasksByScopedThread?: LayoutInput["scheduledTasksByScopedThread"];
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
@@ -120,6 +123,8 @@ export function useThreadListV2(input: {
           settlementEnvironmentIds: input.settlementEnvironmentIds,
           snoozeEnvironmentIds: input.snoozeEnvironmentIds,
           queuedThreadKeys: input.queuedThreadKeys,
+          longRunningShelfEnabled: input.longRunningShelfEnabled,
+          scheduledTasksByScopedThread: input.scheduledTasksByScopedThread,
         }),
       });
     return new Map([
@@ -135,6 +140,8 @@ export function useThreadListV2(input: {
     input.settlementEnvironmentIds,
     input.snoozeEnvironmentIds,
     input.queuedThreadKeys,
+    input.longRunningShelfEnabled,
+    input.scheduledTasksByScopedThread,
     workingShelfEnabled,
   ]);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
@@ -170,6 +177,9 @@ export function useThreadListV2(input: {
         now: layoutTime,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
+        longRunningShelfEnabled: input.longRunningShelfEnabled,
+        longRunningShelfExpanded: input.longRunningShelfExpanded,
+        scheduledTasksByScopedThread: input.scheduledTasksByScopedThread,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
         snoozedShelfExpanded: input.snoozedShelfExpanded,
@@ -202,6 +212,9 @@ export function useThreadListV2(input: {
       layoutTime,
       workingShelfEnabled,
       input.workingShelfExpanded,
+      input.longRunningShelfEnabled,
+      input.longRunningShelfExpanded,
+      input.scheduledTasksByScopedThread,
       inbox.returnedAt,
       inbox.isWorking,
       input.snoozedShelfExpanded,
@@ -240,6 +253,10 @@ export function useThreadListV2(input: {
         workingCount: layout.workingCount,
         workingShelfExpanded: input.workingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+        longRunningCount: layout.longRunningCount,
+        longRunningShelfExpanded: input.longRunningShelfExpanded,
+        longRunningShelfHeaderIndex: layout.longRunningShelfHeaderIndex,
+        longRunningShelfEndIndex: layout.longRunningShelfEndIndex,
         snoozedCount: layout.snoozedCount,
         snoozedShelfExpanded: input.snoozedShelfExpanded,
         snoozedShelfHeaderIndex: layout.snoozedShelfHeaderIndex,
@@ -257,6 +274,7 @@ export function useThreadListV2(input: {
       layout,
       pendingTasks,
       input.workingShelfExpanded,
+      input.longRunningShelfExpanded,
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.now,

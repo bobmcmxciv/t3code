@@ -755,4 +755,15 @@ describe("wordsHast", () => {
     expect(preserved).toContain('id="user-content-user-content-fnref-1-2"');
     expect(preserved).not.toContain('id="user-content-user-content-fnref-1"');
   });
+
+  it("renders LaTeX formulas surrounded by Chinese full-width punctuation and CJK letters while keeping currency prose", () => {
+    const markdown = [
+      "按规范包络（$V_{\\max}(R) = 3.6\\sqrt{a_{\\text{lat,eff}} R}$，$a_{\\text{lat,eff}} \\approx 0.80\\sim0.88\\text{ m/s}^2$）：",
+      "- $R = 300\\sim400\\text{ m}$：$V_{\\max} \\approx 58\\sim68\\text{ km/h}$；",
+      "- 其中距离$D_{\\text{ad}}$分别为610m，价格是$5和$10美元。",
+    ].join("\n");
+    const html = wordsHtml(markdown, { math: true });
+    expect(html.match(/<svg /g)).toHaveLength(5);
+    expect(html).toContain("价格是$5和$10美元");
+  });
 });

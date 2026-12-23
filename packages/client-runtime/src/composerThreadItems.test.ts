@@ -198,6 +198,92 @@ it("supports explicit @t:, @thread:, and @会话: prefixes including listing rec
   expect(filtered.map((item) => item.thread.threadId)).toEqual(["older"]);
 });
 
+it("prioritizes current-project threads first for bare # (allowEmptyQuery) and #query while matching project titles", () => {
+  const macEnv = EnvironmentId.make("env-mac");
+  const projCurrent = ProjectId.make("proj-t3");
+  const projCurrentMac = ProjectId.make("proj-t3-mac");
+  const projOther = ProjectId.make("proj-metro");
+  const projects = [
+    { id: projCurrent, environmentId, title: "t3-code", workspaceRoot: "/work/t3-code" },
+    { id: projCurrentMac, environmentId: macEnv, title: "t3-code", workspaceRoot: "/Users/dev/t3-code" },
+    { id: projOther, environmentId, title: "shmetro-training", workspaceRoot: "/work/shmetro" },
+  ];
+  const shells = [
+    shell("other-newest", "修复轨交公式渲染", {
+      projectId: projOther,
+      updatedAt: "2026-10-22T23:00:00.000Z",
+    }),
+    shell("cur-older", "修复会话分类折叠", {
+      projectId: projCurrent,
+      updatedAt: "2026-10-18T00:00:00.000Z",
+    }),
+    shell("cur-mac", "修复桌面端签名", {
+      environmentId: macEnv,
+      projectId: projCurrentMac,
+      updatedAt: "2026-10-21T00:00:00.000Z",
+    }),
+    shell("cur-newer", "修复输入框 # 引用", {
+      projectId: projCurrent,
+      updatedAt: "2026-10-20T00:00:00.000Z",
+    }),
+  ];
+
+  const bareHash = matchComposerThreadItems({
+    shells,
+    environmentId,
+    linkedEnvironments: new Map([[macEnv, "Mac173Index"]]),
+    excludeThreadId: null,
+    currentProjectId: projCurrent,
+    projects,
+    allowEmptyQuery: true,
+    query: "",
+    now: Date.parse("2026-10-23T00:00:00.000Z"),
+  });
+  expect(
+    bareHash.map((item) => ({
+      id: item.thread.threadId,
+      isCurrentProject: item.isCurrentProject,
+      description: item.description,
+    })),
+  ).toEqual([
+    { id: "cur-newer", isCurrentProject: true, description: "t3-code" },
+    { id: "cur-older", isCurrentProject: true, description: "t3-code" },
+    { id: "cur-mac", isCurrentProject: true, description: "t3-code · Mac173Index" },
+    { id: "other-newest", isCurrentProject: false, description: "shmetro-training" },
+  ]);
+
+  const queryFix = matchComposerThreadItems({
+    shells,
+    environmentId,
+    linkedEnvironments: new Map([[macEnv, "Mac173Index"]]),
+    excludeThreadId: null,
+    currentProjectId: projCurrent,
+    projects,
+    allowEmptyQuery: true,
+    query: "修复",
+    now: Date.parse("2026-10-23T00:00:00.000Z"),
+  });
+  expect(queryFix.map((item) => item.thread.threadId)).toEqual([
+    "cur-newer",
+    "cur-older",
+    "cur-mac",
+    "other-newest",
+  ]);
+
+  const queryProjectName = matchComposerThreadItems({
+    shells,
+    environmentId,
+    linkedEnvironments: new Map([[macEnv, "Mac173Index"]]),
+    excludeThreadId: null,
+    currentProjectId: projCurrent,
+    projects,
+    allowEmptyQuery: true,
+    query: "shmetro",
+    now: Date.parse("2026-10-23T00:00:00.000Z"),
+  });
+  expect(queryProjectName.map((item) => item.thread.threadId)).toEqual(["other-newest"]);
+});
+
 describe("matchComposerEnvironmentItems", () => {
   const environments = [
     { environmentId: EnvironmentId.make("env-here"), label: "Laptop", machine: "laptop" },

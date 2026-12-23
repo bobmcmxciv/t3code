@@ -428,6 +428,21 @@ describe("usage pricing", () => {
     }
   });
 
+  it("prefers Z.ai, Moonshot, and DashScope first-party rates over reseller markups", () => {
+    const table = parseRateTable({
+      "zai/glm-5.3": rate(1.4e-6, 0.26e-6),
+      "kyma/glm-5.3": rate(1.178e-6),
+      "moonshot/kimi-k3.1-pro": rate(2e-6, 0.2e-6),
+      "kyma/kimi-k3.1-pro": rate(2.7e-6, 0.27e-6),
+      "dashscope/qwen3.8-max": rate(2e-6, 0.25e-6),
+      "scx-ai/Qwen3.8-Max": rate(1.65e-6, 0.21e-6),
+    });
+
+    expect(lookupRate(table, "glm-5.3")).toEqual(lookupRate(table, "zai/glm-5.3"));
+    expect(lookupRate(table, "kimi-k3.1-pro")).toEqual(lookupRate(table, "moonshot/kimi-k3.1-pro"));
+    expect(lookupRate(table, "qwen3.8-max")).toEqual(lookupRate(table, "dashscope/qwen3.8-max"));
+  });
+
   it("leaves a bare name unpriced when model makers' own entries disagree", () => {
     const table = parseRateTable({
       "openai/example-model": rate(1),

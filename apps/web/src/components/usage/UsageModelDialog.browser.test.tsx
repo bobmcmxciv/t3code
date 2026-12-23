@@ -221,4 +221,90 @@ describe("UsageModelDialog", () => {
     registry.set(week, AsyncResult.failure(Cause.fail(new Error("scan failed"))));
     await expect.element(dialog).not.toBeInTheDocument();
   });
+
+  it("renders a per-source breakdown table for merged cross-channel models", async () => {
+    const claudeSource = {
+      model: "claude-opus-5-5",
+      provider: "claude" as const,
+      costUsd: 30,
+      totalTokens: 3_000_000,
+      tokens: {
+        uncachedInputTokens: 300_000,
+        cachedInputTokens: 2_700_000,
+        cacheCreationTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+      },
+      records: 3,
+      unpricedRecords: 0,
+      unpricedTokens: 0,
+      costShare: 0.6,
+      tokenShare: 0.6,
+    };
+    const agySource = {
+      model: "google-antigravity/claude-opus-5-5-high",
+      provider: "antigravity" as const,
+      costUsd: 20,
+      totalTokens: 2_000_000,
+      tokens: {
+        uncachedInputTokens: 200_000,
+        cachedInputTokens: 1_800_000,
+        cacheCreationTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+      },
+      records: 2,
+      unpricedRecords: 0,
+      unpricedTokens: 0,
+      costShare: 0.4,
+      tokenShare: 0.4,
+    };
+    await using _screen = await render(
+      <UsageModelDialog
+        model={{
+          model: "claude-opus-5-5",
+          provider: "claude",
+          providers: ["claude", "antigravity"],
+          byProvider: [
+            { provider: "claude", costUsd: 30, totalTokens: 3_000_000 },
+            { provider: "antigravity", costUsd: 20, totalTokens: 2_000_000 },
+          ],
+          sources: [claudeSource, agySource],
+          costUsd: 50,
+          totalTokens: 5_000_000,
+          tokens: {
+            uncachedInputTokens: 500_000,
+            cachedInputTokens: 4_500_000,
+            cacheCreationTokens: 0,
+            outputTokens: 0,
+            reasoningTokens: 0,
+          },
+          records: 5,
+          unpricedRecords: 0,
+          unpricedTokens: 0,
+          costShare: 1,
+          tokenShare: 1,
+        }}
+        environments={[]}
+        metric="cost"
+        chartWindow={{
+          days: [],
+          hours: [],
+          resolution: "day",
+          timeZone: "UTC",
+          referenceTime: undefined,
+          hour12: false,
+        }}
+        onSetPrice={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Sources", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByRole("definition").getByText("$50.00", { exact: true }).first()).toBeVisible();
+    await expect.element(dialog.getByText("google-antigravity/claude-opus-5-5-high")).toBeVisible();
+    await expect.element(dialog.getByText("$30.00")).toBeVisible();
+    await expect.element(dialog.getByText("$20.00")).toBeVisible();
+  });
 });

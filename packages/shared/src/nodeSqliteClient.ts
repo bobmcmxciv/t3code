@@ -214,6 +214,12 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  // Keep worker sorts/temp B-trees in RAM and cache hot pages on both reader and writer workers.
+  next.exec("PRAGMA temp_store = MEMORY;");
+  next.exec("PRAGMA cache_size = -32000;");
+  try {
+    next.exec("PRAGMA mmap_size = 134217728;");
+  } catch {}
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.

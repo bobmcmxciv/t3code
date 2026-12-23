@@ -242,3 +242,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 });
+
+it.effect("applies read/write performance PRAGMAs to both writer and reader workers", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-pragmas-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+  const persistence = SqlitePersistence.layerFromPath(dbPath).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const writerCache = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`;
+    const writerTemp = yield* sql<{ readonly temp_store: number }>`PRAGMA temp_store`;
+    assert.equal(writerCache[0]?.cache_size, -32000);
+    assert.equal(writerTemp[0]?.temp_store, 2);
+
+    const readerCheck = yield* NodeSqliteClient.readOnly(
+      Effect.gen(function* () {
+        const cache = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`;
+        const temp = yield* sql<{ readonly temp_store: number }>`PRAGMA temp_store`;
+        return {
+          cacheSize: cache[0]?.cache_size,
+          tempStore: temp[0]?.temp_store,
+        };
+      }),
+    );
+    assert.equal(readerCheck.cacheSize, -32000);
+    assert.equal(readerCheck.tempStore, 2);
+  }).pipe(
+    Effect.provide(persistence),
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});

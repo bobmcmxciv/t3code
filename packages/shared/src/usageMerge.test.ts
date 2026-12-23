@@ -10,7 +10,14 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { isModelCostUnknown, mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
+import {
+  canonicalUsageModelId,
+  isModelCostUnknown,
+  mergeModelsByCanonicalName,
+  mergeUsage,
+  type EnvironmentUsage,
+  type ModelTotals,
+} from "./usageMerge.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
 
@@ -746,5 +753,109 @@ describe("mergeUsage", () => {
 
     expect(merged.sessions).toBe(1);
     expect(merged.providers[0]?.sessions).toBe(1);
+  });
+});
+
+describe("cross-channel model merging", () => {
+  const row = (
+    provider: ModelTotals["provider"],
+    model: string,
+    costUsd: number,
+    totalTokens: number,
+    overrides: Partial<ModelTotals> = {},
+  ): ModelTotals => ({
+    provider,
+    model,
+    costUsd,
+    totalTokens,
+    tokens: {
+      uncachedInputTokens: totalTokens,
+      cachedInputTokens: 0,
+      cacheCreationTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+    },
+    records: 10,
+    unpricedRecords: 0,
+    unpricedTokens: 0,
+    costShare: costUsd / 100,
+    tokenShare: totalTokens / 1000,
+    ...overrides,
+  });
+
+  it("canonicalizes provider prefixes, effort suffixes, and known aliases without conflating distinct tiers", () => {
+    expect(canonicalUsageModelId("claude-opus-5-5")).toBe("claude-opus-5-5");
+    expect(canonicalUsageModelId("anthropic/claude-opus-5-5")).toBe("claude-opus-5-5");
+    expect(canonicalUsageModelId("google-antigravity/claude-opus-5-5-high")).toBe(
+      "claude-opus-5-5",
+    );
+    expect(canonicalUsageModelId("claude-opus-5-5-medium[1m]")).toBe("claude-opus-5-5");
+    expect(canonicalUsageModelId("openai-codex/gpt-6.1-sol")).toBe("gpt-6.1-sol");
+    expect(canonicalUsageModelId("cx2cc-ecs/gpt-6.1-sol")).toBe("gpt-6.1-sol");
+    expect(canonicalUsageModelId("anthropic/claude-4.6-opus-20260205")).toBe("claude-opus-4-6");
+    expect(canonicalUsageModelId("claude-opus-4.6")).toBe("claude-opus-4-6");
+    expect(canonicalUsageModelId("antigravity-model-1535")).toBe("gemini-4-neon");
+    expect(canonicalUsageModelId("gemini-4-hydrogen-tiered-high")).toBe("gemini-4-hydrogen");
+    expect(canonicalUsageModelId("gemini-4-helium")).toBe("gemini-helium");
+    expect(canonicalUsageModelId("Tools/summaries")).toBe("Tools/summaries");
+
+    // Distinct model tiers must remain separate.
+    expect(canonicalUsageModelId("glm-5.3")).not.toBe(canonicalUsageModelId("glm-5.3-flash"));
+    expect(canonicalUsageModelId("claude-opus-5-5")).not.toBe(
+      canonicalUsageModelId("claude-opus-5"),
+    );
+    expect(canonicalUsageModelId("kimi-for-coding")).not.toBe(
+      canonicalUsageModelId("k3.1-pro-highspeed"),
+    );
+  });
+
+  it("merges equivalent models across Claude, Antigravity, and Pi with combined totals and provider breakdown", () => {
+    const merged = mergeModelsByCanonicalName(
+      [
+        row("claude", "claude-opus-5-5", 45, 500),
+        row("pi", "anthropic/claude-opus-5-5", 10, 200),
+        row("antigravity", "google-antigravity/claude-opus-5-5-high", 5, 100),
+        row("codex", "gpt-6.1-sol", 20, 120),
+        row("pi", "openai-codex/gpt-6.1-sol", 20, 80),
+      ],
+      "tokens",
+    );
+
+    expect(merged).toHaveLength(2);
+    const opus = merged[0]!;
+    expect(opus.model).toBe("claude-opus-5-5");
+    expect(opus.provider).toBe("claude");
+    expect(opus.providers).toEqual(["claude", "pi", "antigravity"]);
+    expect(opus.costUsd).toBe(60);
+    expect(opus.totalTokens).toBe(800);
+    expect(opus.costShare).toBeCloseTo(0.6);
+    expect(opus.tokenShare).toBeCloseTo(0.8);
+    expect(opus.sources).toHaveLength(3);
+    expect(opus.byProvider).toEqual([
+      { provider: "claude", costUsd: 45, totalTokens: 500 },
+      { provider: "pi", costUsd: 10, totalTokens: 200 },
+      { provider: "antigravity", costUsd: 5, totalTokens: 100 },
+    ]);
+
+    const gpt = merged[1]!;
+    expect(gpt.model).toBe("gpt-6.1-sol");
+    expect(gpt.providers).toEqual(["codex", "pi"]);
+    expect(gpt.costUsd).toBe(40);
+    expect(gpt.totalTokens).toBe(200);
+  });
+
+  it("marks merged cost known when at least one source is priced", () => {
+    const merged = mergeModelsByCanonicalName([
+      row("claude", "claude-opus-5-5", 20, 100, { records: 5, unpricedRecords: 0 }),
+      row("antigravity", "google-antigravity/claude-opus-5-5", 0, 50, {
+        records: 5,
+        unpricedRecords: 5,
+        unpricedTokens: 50,
+      }),
+    ]);
+
+    expect(merged[0]!.unpricedRecords).toBe(5);
+    expect(merged[0]!.records).toBe(10);
+    expect(isModelCostUnknown(merged[0]!)).toBe(false);
   });
 });

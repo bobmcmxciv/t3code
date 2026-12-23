@@ -12,6 +12,7 @@ import {
   inlineCodeFilePathCandidate,
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
+import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { hasRightToLeftLetter, textDirection } from "@t3tools/shared/textDirection";
 
@@ -655,8 +656,72 @@ export function parseMarkdownDocument(markdown: string): Root {
   return parser.parse(normalizedMarkdown(markdown));
 }
 
-export function markdownForNativeRendering(markdown: string, fileLink: RegExp): string {
-  return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true);
+function charBefore(text: string, index: number): string | undefined {
+  if (index <= 0) return undefined;
+  const low = text.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1];
+}
+
+function charAfter(text: string, index: number): string | undefined {
+  if (index >= text.length) return undefined;
+  const codePoint = text.codePointAt(index);
+  return codePoint === undefined ? undefined : String.fromCodePoint(codePoint);
+}
+
+// md4c opens/closes `$` only next to Unicode whitespace or punctuation; CJK letters and non-ASCII symbols block it.
+const blocksNativeDollarMath = (character: string | undefined) =>
+  character !== undefined && /[^\0-\x7f\s\p{P}]/u.test(character);
+
+function hasUnescapedBracketCloser(tex: string, closer: ")" | "]"): boolean {
+  for (let index = 0; index < tex.length - 1; index += 1) {
+    if (tex[index] === "\\") {
+      if (tex[index + 1] === closer) return true;
+      index += 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rewrites parser-verified `$...$` and `$$...$$` formulas that touch CJK letters or non-ASCII
+ * symbols into `\(...\)` / `\[...\]`, which md4c scans without flanking punctuation requirements.
+ */
+export function markdownWithNativeMath(markdown: string): string {
+  if (!markdown.includes("$") || !/[^\0-\x7f]/u.test(markdown)) return markdown;
+  const [, source] = splitLeadingBom(markdown);
+  const ranges = markdownMathRanges(source);
+  if (ranges.length === 0) return markdown;
+  const edits: MarkdownEdit[] = [];
+  for (const range of ranges) {
+    if (!range.source.startsWith("$")) continue;
+    if (
+      !blocksNativeDollarMath(charBefore(source, range.start)) &&
+      !blocksNativeDollarMath(charAfter(source, range.end))
+    ) {
+      continue;
+    }
+    if (range.display) {
+      if (!hasUnescapedBracketCloser(range.tex, "]")) {
+        edits.push({ start: range.start, end: range.end, content: `\\[${range.tex}\\]` });
+      }
+    } else if (!hasUnescapedBracketCloser(range.tex, ")")) {
+      edits.push({ start: range.start, end: range.end, content: `\\(${range.tex}\\)` });
+    }
+  }
+  return applyMarkdownEdits(markdown, edits);
+}
+
+export function markdownForNativeRendering(
+  markdown: string,
+  fileLink: RegExp,
+  options?: { readonly latexMath?: boolean },
+): string {
+  const transformed = transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true);
+  return options?.latexMath === false ? transformed : markdownWithNativeMath(transformed);
 }
 
 /** Native media slots only cover standalone images; nested file embeds must become links. */

@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  companionBrandFor,
   companionRemainingPercent,
   DEFAULT_COMPANION_PUBLIC_ORIGIN,
   filterCompanionSubscriptionsForOfficialUsage,
   formatCompanionResetCountdown,
   resolveCompanionPortalUrl,
   resolveCompanionSubscriptionsUrl,
+  summarizePiSubProviderUsage,
   type CompanionSubscriptionCard,
 } from "./companionSubscriptions.ts";
 
@@ -118,5 +120,84 @@ describe("companionSubscriptions", () => {
     expect(formatCompanionResetCountdown(now + (3 * 60 + 20) * 60_000, now)).toBe("3h 20m");
     expect(formatCompanionResetCountdown(now + (2 * 24 + 5) * 3600_000, now)).toBe("2d 5h");
     expect(formatCompanionResetCountdown(now - 1000, now)).toBeNull();
+  });
+
+  it("brands opencode-go and rolls up pi sub-provider totals with OpenCode Go surfaced first", () => {
+    expect(companionBrandFor("opencode-go")).toEqual({
+      label: "OpenCode Go",
+      color: "#06B6D4",
+      shortCode: "OG",
+    });
+
+    const filtered = filterCompanionSubscriptionsForOfficialUsage(
+      [
+        card("opencode-go", "…12345678", {
+          planName: "OpenCode Go",
+          machines: ["WIN-R61I9AMR9MK", "DESKTOP-HT3P09U", "Mac173Index"],
+          usageTotals: {
+            turns: 18,
+            totalTokens: 245_000,
+            inputTokens: 200_000,
+            outputTokens: 45_000,
+            hostCount: 3,
+          },
+        }),
+      ],
+      new Set(["codex", "antigravity"]),
+    );
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.usageTotals?.totalTokens).toBe(245_000);
+
+    const rollups = summarizePiSubProviderUsage([
+      {
+        provider: "pi",
+        model: "zhipu-coding-plan/glm-5.4",
+        totalTokens: 500_000,
+        costUsd: 1.2,
+        records: 10,
+      },
+      {
+        provider: "pi",
+        model: "opencode-go/qwen3.8-flash",
+        totalTokens: 120_000,
+        costUsd: 0.15,
+        records: 6,
+      },
+      {
+        provider: "pi",
+        model: "opencode-go/glm-5.1",
+        totalTokens: 80_000,
+        costUsd: 0.25,
+        records: 4,
+      },
+      {
+        provider: "codex",
+        model: "gpt-5.5",
+        totalTokens: 900_000,
+        costUsd: 4.5,
+        records: 20,
+      },
+    ]);
+
+    expect(rollups).toEqual([
+      {
+        subProvider: "opencode-go",
+        label: "OpenCode Go",
+        color: "#06B6D4",
+        totalTokens: 200_000,
+        costUsd: 0.4,
+        records: 10,
+        modelCount: 2,
+      },
+      {
+        subProvider: "glm",
+        label: "智谱 GLM",
+        color: "#6366F1",
+        totalTokens: 500_000,
+        costUsd: 1.2,
+        records: 10,
+        modelCount: 1,
+      },
+    ]);
   });
 });

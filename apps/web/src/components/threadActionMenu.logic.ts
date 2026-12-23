@@ -2,7 +2,7 @@ import type { ContextMenuItem } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { msg } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import { getActiveLocale, m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
   | "find"
@@ -12,6 +12,8 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "long-task:include"
+  | "long-task:exclude"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -109,6 +111,7 @@ export interface ThreadActionMenuState {
     readonly isActive: boolean;
   } | null;
   readonly isPinned: boolean;
+  readonly isLongOrScheduled?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -124,6 +127,7 @@ export interface ThreadActionMenuState {
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
+    readonly longTaskCategory?: boolean;
   };
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
@@ -194,6 +198,25 @@ export function buildThreadActionMenuItems(
           state.isPinned
             ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+        ]
+      : []),
+    ...(state.supports.longTaskCategory && !state.isSettled
+      ? [
+          state.isLongOrScheduled
+            ? {
+                id: "long-task:exclude" as const,
+                label: getActiveLocale().toLowerCase().startsWith("zh")
+                  ? "移出长周期"
+                  : resolve(msg("Remove from Long & Scheduled")),
+                icon: "timer",
+              }
+            : {
+                id: "long-task:include" as const,
+                label: getActiveLocale().toLowerCase().startsWith("zh")
+                  ? "归入长周期"
+                  : resolve(msg("Move to Long & Scheduled")),
+                icon: "timer",
+              },
         ]
       : []),
     ...(state.supports.settlement

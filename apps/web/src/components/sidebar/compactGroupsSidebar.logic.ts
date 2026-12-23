@@ -5,7 +5,10 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
-import { getThreadSortTimestamp } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  getThreadSortTimestamp,
+  sortPinnedThreadsByOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@t3tools/contracts";
 
 import { isUnassignedGroupProjectId } from "../../lib/unassignedGroupDraft";
@@ -68,6 +71,7 @@ export function buildCompactRecentSlice<T extends EnvironmentThreadShell>(input:
   readonly workingThreads?: readonly T[];
   readonly snoozedThreads?: readonly T[];
   readonly settledThreads: readonly T[];
+  readonly excludedThreadKeys?: ReadonlySet<string>;
   readonly expanded: boolean;
   readonly limit?: number;
   readonly maxLimit?: number;
@@ -81,7 +85,7 @@ export function buildCompactRecentSlice<T extends EnvironmentThreadShell>(input:
     if (!list) return;
     for (const thread of list) {
       const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-      if (seen.has(key)) continue;
+      if (seen.has(key) || input.excludedThreadKeys?.has(key)) continue;
       seen.add(key);
       combined.push(thread);
     }
@@ -103,11 +107,88 @@ export function buildCompactRecentSlice<T extends EnvironmentThreadShell>(input:
   const visibleThreads = input.expanded || !canToggle ? capped : capped.slice(0, limit);
   const hiddenCount = Math.max(0, totalCount - visibleThreads.length);
 
+    return {
+      visibleThreads,
+      totalCount,
+      hiddenCount,
+      canToggle,
+    };
+}
+
+export interface CompactLongRunningSlice<T extends EnvironmentThreadShell> {
+  readonly allThreads: readonly T[];
+  readonly visibleThreads: readonly T[];
+  readonly totalCount: number;
+  readonly workingCount: number;
+  readonly attentionCount: number;
+  readonly failedCount: number;
+}
+
+/**
+ * Builds the collapsible "长周期任务" (Long & Scheduled) section for compact sidebar mode.
+ * Pinned long-running threads sort first (preserving pin order), followed by latest activity.
+ * When collapsed, all rows fold away except the currently open route thread so active navigation stays anchored.
+ */
+export function buildCompactLongRunningSlice<T extends EnvironmentThreadShell>(input: {
+  readonly threads: readonly T[];
+  readonly collapsed: boolean;
+  readonly activeRouteThreadKey: string | null;
+  readonly resolveStatus?: (thread: T) => SidebarThreadStatus;
+}): CompactLongRunningSlice<T> {
+  const seen = new Set<string>();
+  const pinned: T[] = [];
+  const unpinned: T[] = [];
+
+  for (const thread of input.threads) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (thread.pinnedAt != null) {
+      pinned.push(thread);
+    } else {
+      unpinned.push(thread);
+    }
+  }
+
+  const sortedPinned = sortPinnedThreadsByOrderKey(pinned);
+  unpinned.sort(
+    (a, b) => getThreadSortTimestamp(b, "updated_at") - getThreadSortTimestamp(a, "updated_at"),
+  );
+  const allThreads = [...sortedPinned, ...unpinned];
+
+  let workingCount = 0;
+  let attentionCount = 0;
+  let failedCount = 0;
+  if (input.resolveStatus) {
+    for (const thread of allThreads) {
+      const status = input.resolveStatus(thread);
+      if (status === "preparing" || status === "working") {
+        workingCount += 1;
+      } else if (status === "approval" || status === "input" || status === "request") {
+        attentionCount += 1;
+      } else if (status === "failed" || status === "limited") {
+        failedCount += 1;
+      }
+    }
+  }
+
+  const visibleThreads = input.collapsed
+    ? input.activeRouteThreadKey === null
+      ? []
+      : allThreads.filter(
+          (thread) =>
+            scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) ===
+            input.activeRouteThreadKey,
+        )
+    : allThreads;
+
   return {
+    allThreads,
     visibleThreads,
-    totalCount,
-    hiddenCount,
-    canToggle,
+    totalCount: allThreads.length,
+    workingCount,
+    attentionCount,
+    failedCount,
   };
 }
 
@@ -123,6 +204,7 @@ export interface CompactGroupBucket<T extends EnvironmentThreadShell> {
 export function groupAllThreadsIntoCompactGroups<T extends EnvironmentThreadShell>(
   groups: readonly SidebarProjectSnapshot[],
   allThreads: readonly T[],
+  excludedThreadKeys?: ReadonlySet<string>,
 ): readonly CompactGroupBucket<T>[] {
   const groupKeyByMemberKey = new Map<string, string>();
   for (const group of groups) {
@@ -142,6 +224,7 @@ export function groupAllThreadsIntoCompactGroups<T extends EnvironmentThreadShel
     const groupKey = groupKeyByMemberKey.get(`${thread.environmentId}:${thread.projectId}`);
     if (!groupKey) continue;
     const tKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (excludedThreadKeys?.has(tKey)) continue;
     const seen = seenPerGroup.get(groupKey)!;
     if (seen.has(tKey)) continue;
     seen.add(tKey);

@@ -26,6 +26,7 @@ import {
   collectLimitNotices,
   cursorUsageWindowDetails,
 } from "@t3tools/shared/usageLimitsCopy";
+import { formatTokens } from "@t3tools/shared/usageFormat";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { Fragment, type ReactNode, use, useEffect, useId, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -608,6 +609,25 @@ function MobileCompanionSubscriptionCard({
 
       {card.error && card.windows.length === 0 && !hasBalance ? (
         <Text className="text-[11px] text-warning-foreground">{card.error}</Text>
+      ) : null}
+
+      {card.usageTotals ? (
+        <View
+          className="mt-0.5 flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
+          style={{
+            backgroundColor: `${brand.color}14`,
+            borderWidth: 1,
+            borderColor: `${brand.color}40`,
+          }}
+        >
+          <Text className="text-[11px] text-foreground-muted">跨机累计总用量</Text>
+          <Text className="text-[11px] font-t3-semibold tabular-nums text-foreground">
+            {formatTokens(card.usageTotals.totalTokens)} tokens · {card.usageTotals.turns} 轮
+            {card.usageTotals.hostCount && card.usageTotals.hostCount > 0
+              ? ` · ${card.usageTotals.hostCount} 主机`
+              : ""}
+          </Text>
+        </View>
       ) : null}
     </View>
   );

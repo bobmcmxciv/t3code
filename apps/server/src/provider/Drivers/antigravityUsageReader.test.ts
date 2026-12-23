@@ -13,7 +13,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { parseRateTable, priceUsage } from "../../usage/usagePricing.ts";
 
-import { makeAntigravityUsageCache, readAntigravityUsage } from "./antigravityUsageReader.ts";
+import {
+  antigravityRateModel,
+  makeAntigravityUsageCache,
+  readAntigravityUsage,
+} from "./antigravityUsageReader.ts";
 
 const openDatabase = Effect.fn("openDatabase")(function* (filename: string) {
   const context = yield* Layer.build(NodeSqliteClient.layer({ filename }));
@@ -751,6 +755,52 @@ describe("readAntigravityUsage", () => {
           "antigravity:11:g-1",
         ],
       );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("resolves ID 1535 and strips prefixes and stacked effort suffixes for pricing", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      yield* seedDatabase(path.join(dir, "id-1535-variants.db"), (db) =>
+        Effect.gen(function* () {
+          yield* createTables(db);
+          yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+            0,
+            new Uint8Array(protoBytes(9, [...protoNumber(1, 1535), ...protoNumber(2, 100)])),
+          ]);
+          for (const [idx, name] of [
+            "gemini-4-hydrogen-tiered-high",
+            "gemini-4-helium",
+            "gemini-neon",
+          ].entries()) {
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              1 + idx,
+              new Uint8Array(protoBytes(1, protoText(19, name))),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              1 + idx,
+              new Uint8Array(protoBytes(9, protoNumber(2, 100 + idx))),
+            ]);
+          }
+        }),
+      );
+      const result = yield* readAntigravityUsage(dir, 0);
+      assert.deepStrictEqual(result.errors, []);
+      assert.deepStrictEqual(
+        records(result).map(({ model, rateModel }) => [model, rateModel]),
+        [
+          ["gemini-4-neon", undefined],
+          ["gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"],
+          ["gemini-4-helium", "gemini-helium"],
+          ["gemini-neon", "gemini-4-neon"],
+        ],
+      );
+      assert.strictEqual(
+        antigravityRateModel("google-antigravity/claude-opus-5-5-high"),
+        "claude-opus-5-5",
+      );
+      assert.strictEqual(antigravityRateModel("antigravity-model-1535"), "gemini-4-neon");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

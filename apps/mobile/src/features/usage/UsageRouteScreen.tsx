@@ -11,8 +11,11 @@ import {
 import {
   isCompatibleUsageContractVersion,
   isModelCostUnknown,
+  mergeModelsByCanonicalName,
   type DailyTotals,
+  type MergedModelTotals,
   type MergedUsage,
+  type ModelTotals,
 } from "@t3tools/shared/usageMerge";
 import {
   enumerateDays,
@@ -24,6 +27,7 @@ import {
   makeWindow,
 } from "@t3tools/shared/usageFormat";
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
+import { summarizePiSubProviderUsage } from "@t3tools/shared/companionSubscriptions";
 import {
   msg,
   T,
@@ -35,15 +39,20 @@ import {
   part,
   type Msg,
 } from "gt-react-native";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
 import { use, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { cn } from "../../lib/cn";
 import type { MessageResolver } from "../../i18n/messages";
@@ -595,6 +604,7 @@ function ProviderSection(props: {
   const ordered = [...merged.providers].sort((a, b) =>
     metric === "cost" ? b.costUsd - a.costUsd : b.totalTokens - a.totalTokens,
   );
+  const piSubProviders = summarizePiSubProviderUsage(merged.models, metric);
 
   return (
     <SettingsSection title={gt`Providers`}>
@@ -654,6 +664,32 @@ function ProviderSection(props: {
                   )}`
                 : gt`${{ share: formatPercent(share) }} of tokens · ${{ cost: formatUsd(provider.costUsd) }}`}
             </Text>
+            {provider.provider === "pi" && piSubProviders.length > 0 ? (
+              <View className="mt-1 gap-1 border-l border-border-subtle pl-3">
+                {piSubProviders.map((sub) => (
+                  <View
+                    key={sub.subProvider}
+                    className="flex-row items-baseline justify-between gap-2"
+                  >
+                    <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                      <View
+                        className="size-1.5 rounded-full"
+                        style={{ backgroundColor: sub.color }}
+                      />
+                      <Text numberOfLines={1} className="text-xs font-t3-medium text-foreground">
+                        {sub.label}
+                      </Text>
+                      <Text className="text-[10px] tabular-nums text-foreground-muted">
+                        {sub.modelCount}m
+                      </Text>
+                    </View>
+                    <Text className="text-xs font-t3-medium tabular-nums text-foreground">
+                      {metric === "cost" ? formatUsd(sub.costUsd) : formatTokens(sub.totalTokens)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
           </View>
         );
       })}
@@ -868,67 +904,209 @@ function ModelsSection(props: {
   const { merged, metric } = props;
   const colors = useProviderColors();
   const gt = useGT();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const mergeModels =
+    AsyncResult.isSuccess(preferences) && preferences.value.usageMergeModels === true;
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   if (merged.models.length === 0) return null;
 
   // Hermes lacks toSorted.
-  const ordered = [...merged.models].sort((a, b) =>
-    metric === "cost"
-      ? b.costUsd - a.costUsd || b.totalTokens - a.totalTokens
-      : b.totalTokens - a.totalTokens || b.costUsd - a.costUsd,
+  const ordered: readonly (ModelTotals | MergedModelTotals)[] = mergeModels
+    ? mergeModelsByCanonicalName(merged.models, metric)
+    : [...merged.models].sort((a, b) =>
+        metric === "cost"
+          ? b.costUsd - a.costUsd || b.totalTokens - a.totalTokens
+          : b.totalTokens - a.totalTokens || b.costUsd - a.costUsd,
+      );
+  const breakdownPeak = ordered.reduce(
+    (peak, model) => Math.max(peak, metric === "tokens" ? model.totalTokens : model.costUsd),
+    0,
   );
 
   return (
-    <SettingsSection title={gt`By model`}>
+    <SettingsSection
+      title={gt`By model`}
+      trailing={
+        <View className="pr-1">
+          <SegmentedControl
+            selected={mergeModels ? "merged" : "source"}
+            onSelect={(next) => {
+              void savePreferences({ usageMergeModels: next === "merged" });
+              setExpandedKey(null);
+            }}
+            size="compact"
+            className="w-44 shrink-0"
+            options={[
+              { value: "source", label: gt`By source` },
+              { value: "merged", label: gt`Merged` },
+            ]}
+          />
+        </View>
+      }
+    >
       <View className="flex-row flex-wrap">
-        {ordered.map((model, index) => (
-          <View
-            key={`${model.provider}:${model.model}`}
-            className={cn(
-              "flex-row items-center gap-3 p-4",
-              index >= props.columns && "border-t border-border-subtle",
-              index % props.columns === 1 && "border-l border-border-subtle",
-            )}
-            style={{ width: `${100 / props.columns}%` }}
-          >
+        {ordered.map((model, index) => {
+          const mergedRow = "sources" in model ? model : null;
+          const rowProviders = mergedRow ? mergedRow.providers : [model.provider];
+          const rowKey = mergedRow ? `merged:${model.model}` : `${model.provider}:${model.model}`;
+          const canExpand = mergedRow !== null && mergedRow.sources.length > 1;
+          const isExpanded = canExpand && expandedKey === rowKey;
+          const parentTotal = metric === "tokens" ? model.totalTokens : model.costUsd;
+          const hasBar = parentTotal > 0 && breakdownPeak > 0;
+          const barWidthPercent = hasBar ? Math.max(4, (parentTotal / breakdownPeak) * 100) : 0;
+          return (
             <View
-              className="size-2.5 shrink-0 rounded-full"
-              style={{ backgroundColor: colors[model.provider] }}
-            />
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="text-base text-foreground" numberOfLines={1}>
-                {model.model}
-              </Text>
-              <Text className="text-sm text-foreground-muted">
-                {metric === "tokens"
-                  ? isModelCostUnknown(model)
-                    ? gt`${{ share: formatPercent(model.tokenShare) }} of tokens · no known rates`
-                    : gt`${{ share: formatPercent(model.tokenShare) }} of tokens · ${{ cost: formatUsd(model.costUsd) }}`
-                  : isModelCostUnknown(model)
-                    ? gt`no known rates · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`
-                    : gt`${{ share: formatPercent(model.costShare) }} of cost · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`}
-              </Text>
+              key={rowKey}
+              className={cn(
+                index >= props.columns && "border-t border-border-subtle",
+                index % props.columns === 1 && "border-l border-border-subtle",
+              )}
+              style={{ width: `${100 / props.columns}%` }}
+            >
+              <Pressable
+                disabled={!canExpand}
+                onPress={
+                  canExpand
+                    ? () => setExpandedKey((current) => (current === rowKey ? null : rowKey))
+                    : undefined
+                }
+                className={cn("flex-row items-center gap-3 p-4", canExpand && "active:opacity-70")}
+              >
+                <View className="flex-row items-center gap-1">
+                  {rowProviders.map((provider) => (
+                    <View
+                      key={provider}
+                      className="size-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: colors[provider] }}
+                    />
+                  ))}
+                </View>
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text className="text-base text-foreground" numberOfLines={1}>
+                    {model.model}
+                  </Text>
+                  {mergedRow && mergedRow.providers.length > 1 ? (
+                    <Text className="text-xs text-foreground-tertiary" numberOfLines={1}>
+                      {mergedRow.providers.map((provider) => PROVIDER_LABEL[provider]).join(", ")}
+                    </Text>
+                  ) : null}
+                  {hasBar ? (
+                    <View className="my-0.5 h-1 flex-row overflow-hidden rounded-full bg-subtle">
+                      {mergedRow && mergedRow.byProvider.length > 1 ? (
+                        <View
+                          className="h-full flex-row overflow-hidden rounded-full"
+                          style={{ width: `${barWidthPercent}%` }}
+                        >
+                          {mergedRow.byProvider.map((segment) => {
+                            const segVal =
+                              metric === "tokens" ? segment.totalTokens : segment.costUsd;
+                            if (segVal <= 0) return null;
+                            return (
+                              <View
+                                key={segment.provider}
+                                className="h-full"
+                                style={{
+                                  flexGrow: segVal,
+                                  backgroundColor: colors[segment.provider],
+                                }}
+                              />
+                            );
+                          })}
+                        </View>
+                      ) : (
+                        <View
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${barWidthPercent}%`,
+                            backgroundColor: colors[model.provider],
+                          }}
+                        />
+                      )}
+                    </View>
+                  ) : null}
+                  <Text className="text-sm text-foreground-muted">
+                    {metric === "tokens"
+                      ? isModelCostUnknown(model)
+                        ? gt`${{ share: formatPercent(model.tokenShare) }} of tokens · no known rates`
+                        : gt`${{ share: formatPercent(model.tokenShare) }} of tokens · ${{ cost: formatUsd(model.costUsd) }}`
+                      : isModelCostUnknown(model)
+                        ? gt`no known rates · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
+                            { n: Math.round(model.totalTokens) },
+                            {
+                              one: "token",
+                              other: "tokens",
+                            },
+                          )}`
+                        : gt`${{ share: formatPercent(model.costShare) }} of cost · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
+                            { n: Math.round(model.totalTokens) },
+                            {
+                              one: "token",
+                              other: "tokens",
+                            },
+                          )}`}
+                  </Text>
+                </View>
+                <View className="flex-row items-center gap-1.5">
+                  <Text className="text-base tabular-nums text-foreground">
+                    {metric === "tokens"
+                      ? formatTokens(model.totalTokens)
+                      : isModelCostUnknown(model)
+                        ? gt({ context: "model with no known price" })`Unpriced`
+                        : formatUsd(model.costUsd)}
+                  </Text>
+                  {canExpand ? (
+                    <SymbolView
+                      name={isExpanded ? "chevron.down" : "chevron.right"}
+                      size={12}
+                      tintColorClassName="accent-chevron"
+                    />
+                  ) : null}
+                </View>
+              </Pressable>
+              {isExpanded && mergedRow ? (
+                <View className="gap-1.5 border-t border-border-subtle/60 bg-background/40 px-4 py-2.5">
+                  {mergedRow.sources.map((source) => {
+                    const sourceVal = metric === "tokens" ? source.totalTokens : source.costUsd;
+                    const sourceShare = parentTotal > 0 ? sourceVal / parentTotal : 0;
+                    return (
+                      <View
+                        key={`${source.provider}:${source.model}`}
+                        className="flex-row items-center gap-2"
+                      >
+                        <View
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: colors[source.provider] }}
+                        />
+                        <View className="min-w-0 flex-1">
+                          <Text className="text-xs text-foreground" numberOfLines={1}>
+                            {source.model} ({PROVIDER_LABEL[source.provider]})
+                          </Text>
+                          <Text className="text-[11px] text-foreground-tertiary tabular-nums">
+                            {metric === "tokens"
+                              ? `${formatPercent(sourceShare)} · ${
+                                  isModelCostUnknown(source)
+                                    ? gt({ context: "model with no known price" })`Unpriced`
+                                    : formatUsd(source.costUsd)
+                                }`
+                              : `${formatPercent(sourceShare)} · ${formatTokens(source.totalTokens)}`}
+                          </Text>
+                        </View>
+                        <Text className="text-xs tabular-nums text-foreground-muted">
+                          {metric === "tokens"
+                            ? formatTokens(source.totalTokens)
+                            : isModelCostUnknown(source)
+                              ? gt({ context: "model with no known price" })`Unpriced`
+                              : formatUsd(source.costUsd)}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
-            <Text className="text-base tabular-nums text-foreground">
-              {metric === "tokens"
-                ? formatTokens(model.totalTokens)
-                : isModelCostUnknown(model)
-                  ? gt({ context: "model with no known price" })`Unpriced`
-                  : formatUsd(model.costUsd)}
-            </Text>
-          </View>
-        ))}
+          );
+        })}
       </View>
     </SettingsSection>
   );

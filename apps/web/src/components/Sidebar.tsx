@@ -37,6 +37,7 @@ import {
   createInboxReturnTracker,
   isThreadWorking,
 } from "@t3tools/client-runtime/state/thread-inbox";
+import { classifyLongRunningThread } from "@t3tools/client-runtime/state/thread-long-running";
 import { activeThreadSortKey, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
   nextShownOrder,
@@ -60,6 +61,7 @@ import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
   ProjectId,
+  type ScheduledTask,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -77,6 +79,7 @@ import {
   FolderPlusIcon,
   PlusIcon,
   SettingsIcon,
+  TimerIcon,
 } from "lucide-react";
 import {
   useEffect,
@@ -219,6 +222,7 @@ import {
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
   resolveSidebarThreadSection,
+  resolveSidebarThreadStatus,
   resolveSidebarReorderableThreadKeys,
   searchSidebarThreads,
   shouldCreateNewThreadInCurrentProject,
@@ -309,11 +313,16 @@ import {
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
 import {
+  buildCompactLongRunningSlice,
   buildCompactRecentSlice,
   groupAllThreadsIntoCompactGroups,
   resolveCompactNewThreadTarget,
   selectThreadsInProjectGroup,
 } from "./sidebar/compactGroupsSidebar.logic";
+import {
+  readScheduledTasksByScopedThread,
+  useScheduledTasksByScopedThread,
+} from "../state/scheduledTasks";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -381,6 +390,10 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const LONG_RUNNING_SHELF_EXPANDED_KEY = "t3code:sidebar:long-running-expanded";
+const COMPACT_RECENT_COLLAPSED_KEY = "t3code:sidebar:compact-recent-collapsed";
+const COMPACT_LONG_TASKS_COLLAPSED_KEY = "t3code:sidebar:compact-long-tasks-collapsed";
+const COMPACT_GROUPS_COLLAPSED_KEY = "t3code:sidebar:compact-groups-collapsed";
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -404,6 +417,7 @@ interface SidebarThreadPartitionInput {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly workingShelfEnabled: boolean;
+  readonly scheduledTasksByScopedThread: ReadonlyMap<string, ReadonlyArray<ScheduledTask>>;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
@@ -516,6 +530,12 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
+  const [longRunningShelfExpanded, setLongRunningShelfExpanded] = useLocalStorage(
+    LONG_RUNNING_SHELF_EXPANDED_KEY,
+    false,
+    Schema.Boolean,
+  );
+  const scheduledTasksByScopedThread = useScheduledTasksByScopedThread();
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
@@ -538,12 +558,19 @@ function useSidebarThreads(input: {
     connectedEnvironmentIds,
     optimisticDrop,
     workingShelfEnabled,
+    scheduledTasksByScopedThread,
     sortActiveBySend: folderGroups !== null,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const {
+    pinnedThreads,
+    activeThreads,
+    longRunningThreads,
+    workingThreads,
+    snoozedThreads,
+    settledThreads,
+  } = partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: olderSettledScopes([...serverConfigs.keys()], scopedProjectKeys),
@@ -576,6 +603,9 @@ function useSidebarThreads(input: {
   const visibleWorkingThreads = workingShelfExpanded
     ? workingThreads
     : routeThreadOnly(workingThreads, routeRowThreadKey);
+  const visibleLongRunningThreads = longRunningShelfExpanded
+    ? longRunningThreads
+    : routeThreadOnly(longRunningThreads, routeRowThreadKey);
   const projectFolders =
     folderGroups === null
       ? null
@@ -605,6 +635,7 @@ function useSidebarThreads(input: {
         });
   const orderedThreads = [
     ...pinnedThreads,
+    ...visibleLongRunningThreads,
     ...(projectFolders === null
       ? activeThreads
       : projectFolders.flatMap((folder) => folder.threads)),
@@ -616,6 +647,7 @@ function useSidebarThreads(input: {
   for (const [list, section] of [
     [pinnedThreads, "pinned"],
     [activeThreads, "active"],
+    [longRunningThreads, "long-running"],
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
     [settledThreads, "settled"],
@@ -629,6 +661,7 @@ function useSidebarThreads(input: {
     searchableThreads: [
       ...pinnedThreads,
       ...activeThreads,
+      ...longRunningThreads,
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
@@ -648,6 +681,8 @@ function useSidebarThreads(input: {
     toggleSnoozedShelf: () => setSnoozedShelfExpanded((value) => !value),
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
+    longRunningShelfExpanded,
+    toggleLongRunningShelf: () => setLongRunningShelfExpanded((value) => !value),
     projectFolders,
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
       const keys = sidebarFolderExpansionKeys(group);
@@ -662,6 +697,7 @@ function useSidebarThreads(input: {
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    visibleLongRunningThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
     settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
@@ -689,6 +725,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     optimisticDrop,
     workingShelfEnabled,
+    scheduledTasksByScopedThread,
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
@@ -696,6 +733,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
+  const longRunning: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
   const inbox = (thread: EnvironmentThreadShell, manuallyMoved = false) =>
     workingShelfEnabled &&
@@ -730,18 +768,30 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
           : { ...projected, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
       );
     } else {
+      const snoozedFlag = configLoaded && effectiveSnoozed(thread, { now: preciseNow });
+      const settledFlag = configLoaded && thread.settledOverride === "settled";
+      const longRunningFlag =
+        !snoozedFlag &&
+        classifyLongRunningThread(thread, {
+          scheduledTasksByScopedThread,
+          nowMs: Date.parse(preciseNow),
+          isSettled: settledFlag,
+        }).isLongOrScheduled;
       const section = resolveSidebarThreadSection({
-        snoozed: configLoaded && effectiveSnoozed(thread, { now: preciseNow }),
-        settled: configLoaded && thread.settledOverride === "settled",
+        snoozed: snoozedFlag,
+        settled: settledFlag,
+        longRunning: longRunningFlag,
         pinned: thread.pinnedAt != null,
       });
       (section === "snoozed"
         ? snoozed
         : section === "settled"
           ? settled
-          : section === "pinned"
-            ? pinned
-            : inbox(thread)
+          : section === "long-running"
+            ? longRunning
+            : section === "pinned"
+              ? pinned
+              : inbox(thread)
       ).push(thread);
     }
   }
@@ -752,7 +802,12 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     : workingShelfEnabled
       ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt)
       : sortThreadsForSidebar(active);
+  const sortedLongRunning = [
+    ...sortPinnedThreadsForSidebar(longRunning.filter((t) => t.pinnedAt != null)),
+    ...sortThreadsForSidebar(longRunning.filter((t) => t.pinnedAt == null)),
+  ];
   return {
+    longRunningThreads: sortedLongRunning,
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
         ? sortedPinned
@@ -1007,6 +1062,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     unpinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    setThreadLongTaskCategory,
     turnThreadIntoProject,
     reorderPinnedThread,
     reorderActiveThread,
@@ -1074,8 +1130,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isZhLocale = useLocale().toLowerCase().startsWith("zh");
   const uiLabel = (zh: string, en: string) => (isZhLocale ? zh : en);
   const [recentExpanded, setRecentExpanded] = useState(false);
-  const [recentSectionCollapsed, setRecentSectionCollapsed] = useState(false);
-  const [groupsSectionCollapsed, setGroupsSectionCollapsed] = useState(false);
+  const [recentSectionCollapsed, setRecentSectionCollapsed] = useLocalStorage(
+    COMPACT_RECENT_COLLAPSED_KEY,
+    false,
+    Schema.Boolean,
+  );
+  const [longTasksSectionCollapsed, setLongTasksSectionCollapsed] = useLocalStorage(
+    COMPACT_LONG_TASKS_COLLAPSED_KEY,
+    true,
+    Schema.Boolean,
+  );
+  const [groupsSectionCollapsed, setGroupsSectionCollapsed] = useLocalStorage(
+    COMPACT_GROUPS_COLLAPSED_KEY,
+    false,
+    Schema.Boolean,
+  );
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
   const newThreadContext = useHandleNewThread();
@@ -1610,6 +1679,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draggableThreadKeys,
     activeReorderableThreadKeys,
     activeThreads,
+    longRunningThreads,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -1626,12 +1696,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     toggleSnoozedShelf,
     workingShelfExpanded,
     toggleWorkingShelf,
+    longRunningShelfExpanded,
+    toggleLongRunningShelf,
     projectFolders,
     toggleProjectFolder,
     toggleProjectFolderShowAll,
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    visibleLongRunningThreads,
     orderedThreadKeys,
     threadByKey,
     settledThreadKeys,
@@ -2301,6 +2374,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       !hasProjectFolders &&
       pinnedThreads.length +
         activeThreads.length +
+        longRunningThreads.length +
         workingThreads.length +
         snoozedThreads.length +
         settledCount ===
@@ -2311,6 +2385,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const items: SidebarListItem[] = [{ kind: "marker", marker: "pinned-header" }];
     const pinnedRows = rowsOf(pinnedThreads, "pinned");
     items.push(...pinnedRows);
+    if (longRunningThreads.length > 0) {
+      items.push({ kind: "marker", marker: "long-running-header" });
+      items.push(...rowsOf(visibleLongRunningThreads, "long-running"));
+    }
     items.push({ kind: "marker", marker: "pinned-divider" });
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
@@ -2367,9 +2445,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState === null && sidebarListItems.length + visibleDraftSessionCount > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
-  const shelfExpansionKey = [workingShelfExpanded, snoozedShelfExpanded, settledShelfExpanded].join(
-    ":",
-  );
+  const shelfExpansionKey = [
+    longRunningShelfExpanded,
+    workingShelfExpanded,
+    snoozedShelfExpanded,
+    settledShelfExpanded,
+  ].join(":");
   const previousShelfExpansionKeyRef = useRef(shelfExpansionKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records moved rows and updates list motion after each layout-affecting commit
   useLayoutEffect(() => {
@@ -3052,6 +3133,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                   : null,
               isPinned,
+              isLongOrScheduled: classifyLongRunningThread(thread, {
+                scheduledTasksByScopedThread: readScheduledTasksByScopedThread(),
+              }).isLongOrScheduled,
               isSettled,
               autoSettleEnabled: thread.autoSettleDisabledAt == null,
               isSnoozed,
@@ -3077,6 +3161,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 snooze: configLoaded,
                 pinning: configLoaded,
                 titleRegeneration: configLoaded,
+                longTaskCategory: configLoaded,
               },
               snoozePresets,
             }),
@@ -3157,6 +3242,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "unpin":
             attemptUnpin(threadRef);
             return;
+          case "long-task:include":
+          case "long-task:exclude": {
+            const result = await setThreadLongTaskCategory(
+              threadRef,
+              clicked.value === "long-task:include",
+            );
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update thread category`,
+                  description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                }),
+              );
+            }
+            return;
+          }
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);
             if (result._tag === "Success") {
@@ -3895,6 +3998,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           visibleDraftSessionCount === 0 &&
           pinnedThreads.length +
             activeThreads.length +
+            longRunningThreads.length +
             workingThreads.length +
             snoozedThreads.length ===
             0 &&
@@ -4012,6 +4116,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           contextDrag={isContextDrag}
                           sortableDisabled={
                             opts?.minimal === true ||
+                            section === "long-running" ||
                             renamingThreadKey === threadKey ||
                             !draggableThreadKeys.has(threadKey) ||
                             optimisticDrop !== null
@@ -4021,7 +4126,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           layout={rowLayout}
                           navigationParent={
                             folderRow ??
-                            (section === "working" || section === "snoozed" || section === "settled"
+                            (section === "long-running" ||
+                            section === "working" ||
+                            section === "snoozed" ||
+                            section === "settled"
                               ? `shelf:${section}`
                               : undefined)
                           }
@@ -4114,12 +4222,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       />,
                     ];
                     if (compactGroupsMode) {
+                      const longRunningSlice = buildCompactLongRunningSlice({
+                        threads: longRunningThreads,
+                        collapsed: longTasksSectionCollapsed,
+                        activeRouteThreadKey: routeRowThreadKey,
+                        resolveStatus: resolveSidebarThreadStatus,
+                      });
+                      const longRunningKeySet = new Set(
+                        longRunningSlice.allThreads.map(threadShellKey),
+                      );
                       const recentSlice = buildCompactRecentSlice({
                         pinnedThreads,
                         activeThreads,
                         workingThreads,
                         snoozedThreads,
                         settledThreads,
+                        excludedThreadKeys: longRunningKeySet,
                         expanded: recentExpanded,
                       });
                       const visibleGroupList = projectGroupsInEnvironment(
@@ -4129,6 +4247,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const groupBuckets = groupAllThreadsIntoCompactGroups(
                         visibleGroupList,
                         searchableThreads,
+                        longRunningKeySet,
                       );
                       const allGroupExpansionKeys = groupBuckets.flatMap((bucket) =>
                         sidebarFolderExpansionKeys(bucket.group),
@@ -4199,6 +4318,63 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     : gt`Show more (${{ count: recentSlice.hiddenCount }})`}
                               </button>
                             </li>,
+                          );
+                        }
+                      }
+
+                      if (longRunningSlice.totalCount > 0) {
+                        items.push(
+                          <li
+                            key="compact-long-tasks-header"
+                            data-testid="sidebar-long-tasks-header"
+                            className="mt-2.5 mb-0.5 flex list-none items-center justify-between border-t border-sidebar-border/60 px-1.5 pt-2"
+                          >
+                            <button
+                              type="button"
+                              aria-expanded={!longTasksSectionCollapsed}
+                              data-testid="sidebar-long-tasks-toggle"
+                              onClick={() => setLongTasksSectionCollapsed((v) => !v)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-sm py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            >
+                              <TimerIcon aria-hidden className="size-3.5 shrink-0 opacity-80" />
+                              <span>{uiLabel("长周期任务", gt`Long & Scheduled`)}</span>
+                              <ChevronDownIcon
+                                aria-hidden
+                                className={cn(
+                                  "size-3.5 transition-transform",
+                                  longTasksSectionCollapsed && "-rotate-90",
+                                )}
+                              />
+                            </button>
+                            <span className="inline-flex items-center gap-1.5">
+                              {longRunningSlice.attentionCount > 0 ? (
+                                <span
+                                  aria-label={uiLabel("待处理", gt`Needs attention`)}
+                                  title={uiLabel("待处理", gt`Needs attention`)}
+                                  className="size-1.5 rounded-full bg-amber-500"
+                                />
+                              ) : longRunningSlice.workingCount > 0 ? (
+                                <span
+                                  aria-label={uiLabel("运行中", gt`Running`)}
+                                  title={uiLabel("运行中", gt`Running`)}
+                                  className="size-1.5 animate-pulse rounded-full bg-primary"
+                                />
+                              ) : null}
+                              <span
+                                data-testid="sidebar-long-tasks-count"
+                                className="text-2xs tabular-nums text-sidebar-muted-foreground"
+                              >
+                                {longRunningSlice.totalCount}
+                              </span>
+                            </span>
+                          </li>,
+                        );
+                        for (const thread of longRunningSlice.visibleThreads) {
+                          items.push(
+                            renderThreadRow(thread, "long-running", undefined, {
+                              keyPrefix: "long-running",
+                              minimal: true,
+                            }),
                           );
                         }
                       }
@@ -4412,6 +4588,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     dragTargetSection !== "active"))
                               }
                               isDropTarget={dragTargetSection === "active"}
+                            />,
+                          );
+                          break;
+                        case "long-running-header":
+                          items.push(
+                            <SidebarSectionHeader
+                              key="long-running-shelf-header"
+                              marker="long-running-header"
+                              label={uiLabel("长周期任务", gt`Long & Scheduled`)}
+                              count={longRunningThreads.length}
+                              toggle={{
+                                expanded: longRunningShelfExpanded,
+                                onToggle: toggleLongRunningShelf,
+                              }}
                             />,
                           );
                           break;

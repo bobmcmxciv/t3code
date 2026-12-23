@@ -777,6 +777,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const first = yield* fs.readFileString(settingsPath);
       expect(decodeJson(first)).toEqual({
         auth: { type: "agent-platform" },
+        telemetryEnabled: false,
         gcp: { project: "proj", location: "us-central1" },
       });
       expect(first).not.toContain("vertex-secret");
@@ -784,6 +785,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
+        telemetryEnabled: false,
       });
     }),
   );

@@ -24,6 +24,7 @@ import {
 } from "@t3tools/shared/model";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import { resolveEffectiveSubProviders } from "@t3tools/client-runtime/providerSubProviders";
 
 /** The contracts `disallowedProviderMessage` English, as translatable sentences. */
 function disallowedProviderText(organization: string | undefined, label: string): string {
@@ -405,6 +406,12 @@ export function buildModelOptions(
     );
     if (order.size > 0)
       models.sort((a, b) => (order.get(a.slug) ?? Infinity) - (order.get(b.slug) ?? Infinity));
+    const effectiveSubProviders = resolveEffectiveSubProviders({
+      driverKind: provider.driver,
+      explicitSubProviders: provider.subProviders,
+      models,
+      subProviderOf: (model) => model.subProvider,
+    });
     for (const model of models) {
       const key = `${provider.instanceId}:${model.slug}`;
       const shortName = resolveModelShortName(model, provider.driver);
@@ -426,7 +433,7 @@ export function buildModelOptions(
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
         ...(updateRequired ? { providerUpdateRequired: updateRequired } : {}),
-        ...(provider.subProviders?.length ? { providerSubProviders: provider.subProviders } : {}),
+        ...(effectiveSubProviders?.length ? { providerSubProviders: effectiveSubProviders } : {}),
         capabilities: model.capabilities,
         selection: normalizeSelectionOptions(
           {

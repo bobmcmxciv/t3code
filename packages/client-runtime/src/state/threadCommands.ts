@@ -54,6 +54,7 @@ import {
   revertThreadCheckpoint,
   setThreadInteractionMode,
   setThreadRuntimeMode,
+  setThreadTag,
   setThreadToolOverrides,
   pinThread,
   reorderPinnedThread,
@@ -420,6 +421,12 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    setTag: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-tag",
+      execute: withShellReceipt(setThreadTag),
+      scheduler,
+      concurrency,
+    }),
     reorderActive: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:reorder-active",
       execute: withShellReceipt(reorderActiveThread),
@@ -760,6 +767,18 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       autoSettleDisabledAt: input.enabled ? null : (thread.autoSettleDisabledAt ?? now),
     })),
+    setTag: optimistic.wrap(commands.setTag, (thread, input) => {
+      const current = thread.tags ?? [];
+      const nextTags = input.tagged
+        ? current.includes(input.tag)
+          ? current
+          : [...current, input.tag]
+        : current.filter((tag) => tag !== input.tag);
+      return {
+        ...thread,
+        tags: nextTags,
+      };
+    }),
     pin: optimistic.wrap(commands.pin, (thread, input, now) => ({
       ...thread,
       pinnedAt: thread.pinnedAt ?? now,

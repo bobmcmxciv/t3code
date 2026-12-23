@@ -89,9 +89,10 @@ export function groupThreadListV2ItemsByProject(input: {
   }
 
   const pendingItems: ThreadListV2ListItem[] = [];
+  const topLongRunningItems: ThreadListV2ListItem[] = [];
   const activeThreads: ThreadListV2ThreadListItem[] = [];
   const shelfTail: ThreadListV2ListItem[] = [];
-  let inShelf = false;
+  let inBottomShelf = false;
 
   for (const item of input.items) {
     if (
@@ -99,14 +100,19 @@ export function groupThreadListV2ItemsByProject(input: {
       item.type === "v2-snoozed-shelf" ||
       item.type === "v2-settled-shelf"
     ) {
-      inShelf = true;
+      inBottomShelf = true;
     }
-    if (inShelf) {
+    if (inBottomShelf) {
       shelfTail.push(item);
       continue;
     }
     if (item.type === "v2-pending") {
       pendingItems.push(item);
+    } else if (
+      item.type === "v2-long-running-shelf" ||
+      (item.type === "v2-thread" && item.item.longRunning === true)
+    ) {
+      topLongRunningItems.push(item);
     } else if (item.type === "v2-thread") {
       activeThreads.push(item);
     }
@@ -162,7 +168,7 @@ export function groupThreadListV2ItemsByProject(input: {
     group.threads.push(threadItem);
   }
 
-  const result: HomeDisplayListItem[] = [...pendingItems];
+  const result: HomeDisplayListItem[] = [...pendingItems, ...topLongRunningItems];
   const projectGroupKeys: string[] = [];
 
   for (const group of groups) {

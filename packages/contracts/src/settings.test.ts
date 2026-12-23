@@ -569,3 +569,10 @@ describe("server model preferences", () => {
     expect(decodeServerSettingsPatch(input)).toEqual(input);
   });
 });
+
+describe("client math rendering defaults", () => {
+  it("enables math rendering by default while honoring explicit opt-out", () => {
+    expect(decodeClientSettings({}).mathRenderingEnabled).toBe(true);
+    expect(decodeClientSettings({ mathRenderingEnabled: false }).mathRenderingEnabled).toBe(false);
+  });
+});

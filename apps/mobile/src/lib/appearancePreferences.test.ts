@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveAppearancePreferences, resolveComposerTextRole } from "./appearancePreferences";
+import {
+  resolveAppearancePreferences,
+  resolveComposerTextRole,
+  resolveMathRenderingEnabled,
+} from "./appearancePreferences";
 
 describe("appearancePreferences", () => {
   it("migrates the legacy markdownFontSize key to baseFontSize", () => {
@@ -18,5 +22,13 @@ describe("appearancePreferences", () => {
       lineHeight: 23 * 2.643,
     });
     expect(resolveComposerTextRole(body, 2.643, "android")).toEqual(body);
+  });
+
+  it("enables math rendering by default and honors an explicit false preference", () => {
+    expect(resolveMathRenderingEnabled(null)).toBe(true);
+    expect(resolveMathRenderingEnabled(undefined)).toBe(true);
+    expect(resolveMathRenderingEnabled({})).toBe(true);
+    expect(resolveMathRenderingEnabled({ mathRenderingEnabled: true })).toBe(true);
+    expect(resolveMathRenderingEnabled({ mathRenderingEnabled: false })).toBe(false);
   });
 });

@@ -12,6 +12,12 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
+import {
+  classifyLongRunningThread,
+  planLongTaskTagMutations,
+  readThreadTags,
+} from "@t3tools/client-runtime/state/thread-long-running";
+import { readScheduledTasksByScopedThread } from "../../state/scheduledTasks";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -465,6 +471,19 @@ const SHELF_COPY = {
     collapse: msg("Collapses the working threads."),
     expand: msg("Expands the working threads."),
   },
+  longRunning: {
+    label: msg({ context: "thread list section" })`长周期任务`,
+    count: ({ count }: { count: number }) =>
+      msg`${plural(
+        { count },
+        {
+          one: part`${{ count }} 个长周期任务`,
+          other: part`${{ count }} 个长周期任务`,
+        },
+      )}`,
+    collapse: msg("折叠长周期任务列表。"),
+    expand: msg("展开长周期任务列表。"),
+  },
   snoozed: {
     label: msg({ context: "thread list section" })`Snoozed`,
     count: ({ count }: { count: number }) =>
@@ -520,6 +539,12 @@ export const ThreadListV2WorkingShelfHeader = memo(function ThreadListV2WorkingS
   props: ThreadListV2ShelfHeaderProps,
 ) {
   return <ThreadListV2ShelfHeader {...props} kind="working" />;
+});
+
+export const ThreadListV2LongRunningShelfHeader = memo(function ThreadListV2LongRunningShelfHeader(
+  props: ThreadListV2ShelfHeaderProps,
+) {
+  return <ThreadListV2ShelfHeader {...props} kind="longRunning" />;
 });
 
 export const ThreadListV2SnoozedShelfHeader = memo(function ThreadListV2SnoozedShelfHeader(
@@ -1057,6 +1082,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
+  const setThreadTag = useAtomCommand(threadEnvironment.setTag, { reportFailure: false });
   const handleAcknowledgeWoke = useCallback(() => {
     if (props.wokeAt === null) return;
     void visitThread({
@@ -1174,8 +1200,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     [gt, props.canMoveDown, props.canMoveUp, props.reorderSupported],
   );
   const pinMenuItems = useMemo<MenuAction[]>(
-    () =>
-      props.pinningSupported
+    () => [
+      ...(props.pinningSupported
         ? [
             thread.pinnedAt != null
               ? {
@@ -1185,8 +1211,26 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 }
               : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
           ]
-        : [],
-    [gt, props.pinningSupported, thread.pinnedAt],
+        : []),
+      ...(canOperateThread && variant === "card" && !snoozedRow
+        ? [
+            classifyLongRunningThread(thread, {
+              scheduledTasksByScopedThread: readScheduledTasksByScopedThread(),
+            }).isLongOrScheduled
+              ? {
+                  id: "toggle-long-running",
+                  title: gt`移出长周期`,
+                  image: "clock",
+                }
+              : {
+                  id: "toggle-long-running",
+                  title: gt`归入长周期`,
+                  image: "clock",
+                },
+          ]
+        : []),
+    ],
+    [canOperateThread, gt, props.pinningSupported, snoozedRow, thread, variant],
   );
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
@@ -1397,6 +1441,24 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
       if (nativeEvent.event === "unpin") handleUnpin();
+      if (nativeEvent.event === "toggle-long-running") {
+        const classification = classifyLongRunningThread(thread, {
+          scheduledTasksByScopedThread: readScheduledTasksByScopedThread(),
+        });
+        const mutations = planLongTaskTagMutations({
+          currentTags: readThreadTags(thread),
+          targetIncluded: !classification.isLongOrScheduled,
+          autoClassified: classification.autoReason !== null,
+        });
+        void (async () => {
+          for (const mutation of mutations) {
+            await setThreadTag({
+              environmentId: thread.environmentId,
+              input: { threadId: thread.id, tag: mutation.tag, tagged: mutation.tagged },
+            });
+          }
+        })();
+      }
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
@@ -1485,6 +1547,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleUnsettle,
       handleUnsnooze,
       markThreadUnread,
+      setThreadTag,
       setCustomSnoozeOpen,
       snoozePresets,
       props.snoozePresets,

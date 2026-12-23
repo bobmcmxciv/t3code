@@ -14,7 +14,11 @@ import {
   formatProviderUpdateRequiredNotice,
   providerUpdateChannelLags,
 } from "@t3tools/client-runtime/providerUpdateRequiredModels";
-import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
+import {
+  formatSubProviderDisplayName,
+  groupModelsBySubProvider,
+  resolveEffectiveSubProviders,
+} from "@t3tools/client-runtime/providerSubProviders";
 import { useNavigate } from "@tanstack/react-router";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -633,11 +637,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   })();
 
   const subProvidersByInstance = new Map(
-    instanceEntries.flatMap((entry) =>
-      entry.snapshot.subProviders?.length
-        ? [[entry.instanceId, entry.snapshot.subProviders] as const]
-        : [],
-    ),
+    instanceEntries.flatMap((entry) => {
+      const resolved = resolveEffectiveSubProviders({
+        driverKind: entry.driverKind,
+        explicitSubProviders: entry.snapshot.subProviders,
+        models: modelOptionsByInstance.get(entry.instanceId) ?? [],
+        subProviderOf: (model) => model.subProvider,
+      });
+      return resolved?.length ? [[entry.instanceId, resolved] as const] : [];
+    }),
   );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
@@ -709,7 +717,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         name: model.name,
         slug: model.slug,
         ...(model.shortName ? { shortName: model.shortName } : {}),
-        ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+        ...(model.subProvider
+          ? {
+              subProvider: `${model.subProvider} ${formatSubProviderDisplayName(model.subProvider)}`,
+            }
+          : {}),
         driverKind: model.driverKind,
         providerDisplayName: model.instanceDisplayName,
         isFavorite: favoritesSet.has(providerModelKey(model.instanceId, model.slug)),
@@ -1176,7 +1188,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       <div className="min-w-0 flex-1 text-left">
                         <div className="flex min-w-0 items-center gap-2">
                           <div className="min-w-0 truncate text-sm font-normal leading-snug">
-                            {subProviderSection.name}
+                            {formatSubProviderDisplayName(subProviderSection.name)}
                           </div>
                           {unavailable ? (
                             <Badge variant="outline" size="sm">
@@ -1218,7 +1230,17 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     index={index}
                     slug={model.slug}
                     name={model.name}
-                    subProvider={model.subProvider}
+                    subProvider={
+                      subProviderSections &&
+                      model.subProvider &&
+                      subProviderSections.sections.some(
+                        (section) => section.name === model.subProvider,
+                      )
+                        ? undefined
+                        : model.subProvider
+                          ? formatSubProviderDisplayName(model.subProvider)
+                          : undefined
+                    }
                     instanceId={model.instanceId}
                     driverKind={model.driverKind}
                     providerDisplayName={model.instanceDisplayName}

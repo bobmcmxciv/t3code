@@ -2,6 +2,7 @@ import {
   isListedThreadLineage,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ProjectId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -14,6 +15,7 @@ import type { M } from "gt-i18n";
 
 const COMPOSER_THREAD_RESULT_LIMIT = 5;
 const EXPLICIT_COMPOSER_THREAD_RESULT_LIMIT = 8;
+const HASH_COMPOSER_THREAD_RESULT_LIMIT = 12;
 const EXPLICIT_THREAD_QUERY_PREFIX = /^(?:thread|threads|t|会话|对话):(.*)$/iu;
 
 /**
@@ -67,8 +69,15 @@ export function matchComposerProjectItems(input: {
     }));
 }
 
+export type ComposerThreadProjectSummary = Pick<
+  EnvironmentProject,
+  "id" | "environmentId" | "title" | "workspaceRoot"
+>;
+
 export type ComposerThreadCandidate = ThreadSearchShell &
-  Pick<EnvironmentThreadShell, "archivedAt" | "lineage">;
+  Pick<EnvironmentThreadShell, "archivedAt" | "lineage"> & {
+    readonly projectId?: ProjectId | undefined;
+  };
 
 export interface ComposerThreadItem {
   readonly id: string;
@@ -76,6 +85,8 @@ export interface ComposerThreadItem {
   readonly thread: ScopedThreadRef;
   readonly label: string;
   readonly description: string;
+  readonly isCurrentProject?: boolean;
+  readonly projectTitle?: string | null;
 }
 
 /**
@@ -91,6 +102,12 @@ export function matchComposerThreadItems(
     /** The machines the composer's environment links to, by name. */
     linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
     excludeThreadId: ThreadId | null;
+    /** When supplied, threads belonging to the current project sort ahead of other projects. */
+    currentProjectId?: ProjectId | null | undefined;
+    projects?: ReadonlyArray<ComposerThreadProjectSummary> | undefined;
+    /** True for `#` trigger so bare `#` immediately lists candidate threads. */
+    allowEmptyQuery?: boolean | undefined;
+    limit?: number | undefined;
     query: string;
     /** Recency is measured against this time. */
     now: number;
@@ -99,7 +116,43 @@ export function matchComposerThreadItems(
 ): ComposerThreadItem[] {
   const { explicitThreadMode, searchQuery } = parseComposerThreadQuery(input.query);
   const query = foldSearchQuery(searchQuery);
-  if (!explicitThreadMode && query.length === 0) return [];
+  if (!explicitThreadMode && !input.allowEmptyQuery && query.length === 0) return [];
+  const projectByKey =
+    input.projects && input.projects.length > 0
+      ? new Map(
+          input.projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
+        )
+      : null;
+  const currentProject =
+    projectByKey !== null && input.currentProjectId != null
+      ? projectByKey.get(`${input.environmentId}:${input.currentProjectId}`)
+      : undefined;
+  const foldedCurrentProjectTitle =
+    currentProject && currentProject.title.trim().length > 0
+      ? foldSearchQuery(currentProject.title)
+      : "";
+  const resolveProjectTitle = (shell: ComposerThreadCandidate): string | null => {
+    if (projectByKey === null || shell.projectId === undefined) return null;
+    const title = projectByKey.get(`${shell.environmentId}:${shell.projectId}`)?.title?.trim();
+    return title && title.length > 0 ? title : null;
+  };
+  const projectPriorityTier = (shell: ComposerThreadCandidate): 0 | 1 | 2 => {
+    if (input.currentProjectId == null || shell.projectId === undefined) return 2;
+    if (
+      shell.environmentId === input.environmentId &&
+      shell.projectId === input.currentProjectId
+    ) {
+      return 0;
+    }
+    if (foldedCurrentProjectTitle.length > 0) {
+      const candidateTitle = resolveProjectTitle(shell);
+      if (candidateTitle !== null && foldSearchQuery(candidateTitle) === foldedCurrentProjectTitle) {
+        return 1;
+      }
+    }
+    return 2;
+  };
+
   // Closing an unused side chat deletes it, so only one with a message is offered.
   const isOwnSideChat = (shell: ComposerThreadCandidate) =>
     shell.lineage.sideChat === true &&
@@ -114,42 +167,76 @@ export function matchComposerThreadItems(
       shell.archivedAt === null &&
       (isListedThreadLineage(shell.lineage) || isOwnSideChat(shell)),
   );
-  const limit = explicitThreadMode
-    ? EXPLICIT_COMPOSER_THREAD_RESULT_LIMIT
-    : COMPOSER_THREAD_RESULT_LIMIT;
-  const matchedShells =
-    query.length === 0
-      ? [...candidates]
-          .sort(
-            (a, b) =>
-              Date.parse(b.updatedAt || b.createdAt || "") -
-              Date.parse(a.updatedAt || a.createdAt || ""),
-          )
-          .slice(0, limit)
-      : rankSearchItems(candidates, (shell, options) =>
-          scoreThreadSearch(query, threadSearchSubject(shell, null), input.now, {
-            ...options,
-            picks: false,
-          }),
-        )
-          .slice(0, limit)
-          .map(({ item }) => item);
+  const limit =
+    input.limit ??
+    (input.allowEmptyQuery
+      ? HASH_COMPOSER_THREAD_RESULT_LIMIT
+      : explicitThreadMode
+        ? EXPLICIT_COMPOSER_THREAD_RESULT_LIMIT
+        : COMPOSER_THREAD_RESULT_LIMIT);
+  const matchedShells = (() => {
+    if (query.length === 0) {
+      return [...candidates]
+        .sort((a, b) => {
+          const tierDiff = projectPriorityTier(a) - projectPriorityTier(b);
+          if (tierDiff !== 0) return tierDiff;
+          return (
+            Date.parse(b.updatedAt || b.createdAt || "") -
+            Date.parse(a.updatedAt || a.createdAt || "")
+          );
+        })
+        .slice(0, limit);
+    }
+    const ranked = rankSearchItems(candidates, (shell, options) =>
+      scoreThreadSearch(query, threadSearchSubject(shell, resolveProjectTitle(shell)), input.now, {
+        ...options,
+        picks: false,
+      }),
+    ).map(({ item }) => item);
+    if (input.currentProjectId == null) {
+      return ranked.slice(0, limit);
+    }
+    const tier0: ComposerThreadCandidate[] = [];
+    const tier1: ComposerThreadCandidate[] = [];
+    const tier2: ComposerThreadCandidate[] = [];
+    for (const item of ranked) {
+      const tier = projectPriorityTier(item);
+      if (tier === 0) tier0.push(item);
+      else if (tier === 1) tier1.push(item);
+      else tier2.push(item);
+    }
+    return [...tier0, ...tier1, ...tier2].slice(0, limit);
+  })();
 
   return matchedShells.map((shell) => {
     const machine =
       shell.environmentId === input.environmentId
         ? undefined
         : input.linkedEnvironments.get(shell.environmentId);
+    const projectTitle = resolveProjectTitle(shell);
+    const tier = projectPriorityTier(shell);
+    const hasProjectContext = input.currentProjectId !== undefined || projectByKey !== null;
+    const description = isOwnSideChat(shell)
+      ? resolve(msg("Side chat"))
+      : projectTitle !== null
+        ? machine === undefined
+          ? projectTitle
+          : `${projectTitle} · ${machine}`
+        : machine === undefined
+          ? resolve(msg({ context: "noun, search result type" })`Thread`)
+          : resolve(msg`Thread on ${{ machine }}`);
     return {
       id: `thread:${shell.environmentId}:${shell.id}`,
       type: "thread",
       thread: { environmentId: shell.environmentId, threadId: shell.id },
       label: shell.title,
-      description: isOwnSideChat(shell)
-        ? resolve(msg("Side chat"))
-        : machine === undefined
-          ? resolve(msg({ context: "noun, search result type" })`Thread`)
-          : resolve(msg`Thread on ${{ machine }}`),
+      description,
+      ...(hasProjectContext
+        ? {
+            isCurrentProject: tier === 0 || tier === 1,
+            projectTitle,
+          }
+        : {}),
     };
   });
 }

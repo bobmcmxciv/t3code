@@ -4729,4 +4729,126 @@ describe("UsageService", () => {
         assert.strictEqual(merged.totalTokens, 20_651_000);
       }),
   );
+
+  it.effect(
+    "prices imported prefixed and effort-suffixed models using driver rate models and first-party rates",
+    () =>
+      Effect.gen(function* () {
+        const home = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-usage-imported-pricing-")),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => NodeFSP.rm(home, { recursive: true, force: true })),
+        );
+
+        const archivePath = NodePath.join(home, "usage-imported-history.json");
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            archivePath,
+            JSON.stringify({
+              version: 1,
+              sourceId: "hapi-pricing-test",
+              excludeLiveBeforeMs: Date.parse("2026-11-22T23:59:59.999Z"),
+              distinctSessionsByProvider: { pi: 2, antigravity: 2 },
+              entries: [
+                {
+                  day: "2026-10-15",
+                  provider: "pi",
+                  model: "openai-codex/gpt-6.1-sol",
+                  requests: 10,
+                  totals: {
+                    uncachedInputTokens: 1_000_000,
+                    cachedInputTokens: 0,
+                    cacheCreationTokens: 0,
+                    outputTokens: 100_000,
+                    reasoningTokens: 0,
+                  },
+                },
+                {
+                  day: "2026-10-15",
+                  provider: "pi",
+                  model: "zhipu-coding-plan/glm-5.4",
+                  requests: 5,
+                  totals: {
+                    uncachedInputTokens: 1_000_000,
+                    cachedInputTokens: 0,
+                    cacheCreationTokens: 0,
+                    outputTokens: 0,
+                    reasoningTokens: 0,
+                  },
+                },
+                {
+                  day: "2026-10-15",
+                  provider: "antigravity",
+                  model: "google-antigravity/gemini-4-argon-high",
+                  requests: 4,
+                  totals: {
+                    uncachedInputTokens: 1_000_000,
+                    cachedInputTokens: 0,
+                    cacheCreationTokens: 0,
+                    outputTokens: 0,
+                    reasoningTokens: 0,
+                  },
+                },
+                {
+                  day: "2026-10-15",
+                  provider: "antigravity",
+                  model: "antigravity-model-1535",
+                  requests: 3,
+                  totals: {
+                    uncachedInputTokens: 1_000_000,
+                    cachedInputTokens: 0,
+                    cacheCreationTokens: 0,
+                    outputTokens: 0,
+                    reasoningTokens: 0,
+                  },
+                },
+              ],
+            }),
+          ),
+        );
+
+        const service = yield* UsageService.make.pipe(
+          Effect.provide(
+            layerService({
+              prefix: "imported-pricing",
+              home,
+              environment: { T3CODE_USAGE_IMPORTED_HISTORY_PATH: archivePath },
+              ratesDocument: {
+                "gpt-6.1-sol": { input_cost_per_token: 2e-6, output_cost_per_token: 10e-6 },
+                "zai/glm-5.4": { input_cost_per_token: 1.4e-6, output_cost_per_token: 4.4e-6 },
+                "reseller/glm-5.4": { input_cost_per_token: 9e-6, output_cost_per_token: 20e-6 },
+                "gemini-4-argon": { input_cost_per_token: 2.5e-6, output_cost_per_token: 15e-6 },
+                "gemini-4-neon": { input_cost_per_token: 3e-6, output_cost_per_token: 15e-6 },
+              },
+              settings: grantUsageAccess(
+                withDefaultInstances(
+                  {
+                    usageHistoryRetentionDays: 92,
+                    providerInstances: {},
+                  },
+                  "claudeAgent",
+                ),
+              ),
+            }),
+          ),
+        );
+
+        const summary = yield* service.readSummary({
+          timeZone: "UTC",
+          sinceDay: UsageDay.make("2026-10-01"),
+          untilDay: UsageDay.make("2026-10-31"),
+        });
+
+        assert.strictEqual(summary.buckets.length, 4);
+        for (const bucket of summary.buckets) {
+          assert.strictEqual(bucket.unpricedRecords, 0, `${bucket.provider}/${bucket.model} unpriced`);
+        }
+        const byModel = new Map(summary.buckets.map((b) => [b.model, b.costUsd]));
+        assert.closeTo(byModel.get("openai-codex/gpt-6.1-sol")!, 3.0, 1e-6);
+        assert.closeTo(byModel.get("zhipu-coding-plan/glm-5.4")!, 1.4, 1e-6);
+        assert.closeTo(byModel.get("google-antigravity/gemini-4-argon-high")!, 2.5, 1e-6);
+        assert.closeTo(byModel.get("antigravity-model-1535")!, 3.0, 1e-6);
+      }),
+  );
 });

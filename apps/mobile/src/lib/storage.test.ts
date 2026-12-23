@@ -110,11 +110,12 @@ describe("mobile connection storage", () => {
     const navigationTabOrder = ["usage", "threads", "pullRequests"];
     const hiddenNavigationTabs = ["issues", "home"];
     await savePreferencesPatch({ navigationTabOrder, hiddenNavigationTabs });
-    await savePreferencesPatch({ baseFontSize: 19 });
+    await savePreferencesPatch({ baseFontSize: 19, usageMergeModels: true });
     await expect(loadPreferences()).resolves.toEqual({
       navigationTabOrder,
       hiddenNavigationTabs,
       baseFontSize: 19,
+      usageMergeModels: true,
     });
   });
 

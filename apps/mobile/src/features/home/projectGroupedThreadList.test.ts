@@ -120,6 +120,42 @@ describe("groupThreadListV2ItemsByProject", () => {
     ]);
   });
 
+  it("keeps top long-running shelf (and its expanded rows) above project groups", () => {
+    const longRow = makeThreadItem("env-vircs", "p-alpha", "t-long", "Long task");
+    if (longRow.type !== "v2-thread") throw new Error("expected v2-thread");
+    const markedLongRow: ThreadListV2ListItem = {
+      ...longRow,
+      item: { ...longRow.item, longRunning: true },
+    };
+    const items: ThreadListV2ListItem[] = [
+      {
+        type: "v2-long-running-shelf",
+        key: "v2-long-running-shelf",
+        count: 3,
+        expanded: true,
+        disabled: false,
+      },
+      markedLongRow,
+      makeThreadItem("env-vircs", "p-alpha", "t1", "Alpha 1"),
+      { type: "v2-settled-shelf", key: "v2-settled-shelf", count: 1, expanded: false, disabled: false },
+    ];
+    const grouped = groupThreadListV2ItemsByProject({
+      items,
+      projectScopes: scopes,
+      projectByKey,
+      savedConnectionsById: {},
+      collapsedProjectKeys: new Set(),
+      enabled: true,
+    });
+    expect(grouped.items.map((item) => item.key)).toEqual([
+      "v2-long-running-shelf",
+      "v2-thread:env-vircs:t-long",
+      "v2-project-group:scope-alpha",
+      "v2-thread:env-vircs:t1",
+      "v2-settled-shelf",
+    ]);
+  });
+
   it("returns original flat order when disabled", () => {
     const items: ThreadListV2ListItem[] = [
       makeThreadItem("env-vircs", "p-alpha", "t1", "Alpha 1"),

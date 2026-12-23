@@ -100,6 +100,12 @@ interface StoredAppearancePreferences {
   readonly codeWordBreak?: boolean | null | undefined;
 }
 
+export function resolveMathRenderingEnabled(
+  stored: { readonly mathRenderingEnabled?: boolean | null | undefined } | null | undefined,
+): boolean {
+  return stored?.mathRenderingEnabled !== false;
+}
+
 export function resolveAppearancePreferences(
   stored: StoredAppearancePreferences | null | undefined,
 ): AppearancePreferences {

@@ -5,7 +5,11 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  settlePromise,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
@@ -32,6 +36,12 @@ import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
+import {
+  classifyLongRunningThread,
+  planLongTaskTagMutations,
+  readThreadTags,
+} from "@t3tools/client-runtime/state/thread-long-running";
+import { readScheduledTasksByScopedThread } from "../state/scheduledTasks";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
@@ -327,6 +337,9 @@ export function useThreadActions() {
     reportFailure: false,
   });
   const setThreadAutoSettleMutation = useOrchestrationCommand(threadEnvironment.setAutoSettle, {
+    reportFailure: false,
+  });
+  const setThreadTagMutation = useOrchestrationCommand(threadEnvironment.setTag, {
     reportFailure: false,
   });
   const reorderPinnedThreadMutation = useOrchestrationCommand(threadEnvironment.reorderPin, {
@@ -1061,6 +1074,34 @@ export function useThreadActions() {
     return deleteThread(target);
   };
 
+  const setThreadLongTaskCategory = async (target: ScopedThreadRef, targetIncluded: boolean) => {
+    const permissionFailure = threadOperationFailure(target);
+    if (permissionFailure) return permissionFailure;
+    const thread = readThreadShell(target);
+    if (!thread) return AsyncResult.success(undefined);
+    const classification = classifyLongRunningThread(thread, {
+      scheduledTasksByScopedThread: readScheduledTasksByScopedThread(),
+    });
+    const mutations = planLongTaskTagMutations({
+      currentTags: readThreadTags(thread),
+      targetIncluded,
+      autoClassified: classification.autoReason !== null,
+    });
+    let lastResult: AtomCommandResult<unknown, unknown> = AsyncResult.success(undefined);
+    for (const mutation of mutations) {
+      lastResult = await setThreadTagMutation({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          tag: mutation.tag,
+          tagged: mutation.tagged,
+        },
+      });
+      if (lastResult._tag === "Failure") return lastResult;
+    }
+    return lastResult;
+  };
+
   return {
     archiveThread,
     unarchiveThread,
@@ -1077,6 +1118,7 @@ export function useThreadActions() {
     reorderActiveThread,
     markThreadUnread,
     setThreadAutoSettle,
+    setThreadLongTaskCategory,
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

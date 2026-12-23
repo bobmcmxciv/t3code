@@ -1,6 +1,10 @@
 import { T, useGT, useLocale, Var, plural, part } from "gt-react";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
-import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
+import {
+  isModelCostUnknown,
+  type MergedModelTotals,
+  type ModelTotals,
+} from "@t3tools/shared/usageMerge";
 
 import { mergeAnsweredUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -34,6 +38,10 @@ export interface UsageChartWindow {
   readonly hour12: boolean;
 }
 
+function isMergedModel(model: ModelTotals | MergedModelTotals): model is MergedModelTotals {
+  return "sources" in model;
+}
+
 export function UsageModelDialog({
   model,
   environments,
@@ -42,7 +50,7 @@ export function UsageModelDialog({
   onSetPrice,
   onClose,
 }: {
-  readonly model: ModelTotals;
+  readonly model: ModelTotals | MergedModelTotals;
   readonly environments: readonly EnvironmentUsageStatus[];
   readonly metric: UsageChartMetric;
   readonly chartWindow: UsageChartWindow;
@@ -51,12 +59,17 @@ export function UsageModelDialog({
 }) {
   const gt = useGT();
   const locale = useLocale();
-  const usage = mergeAnsweredUsage(
-    environments,
-    (bucket) => bucket.provider === model.provider && bucket.model === model.model,
+  const mergedModel = isMergedModel(model) ? model : null;
+  const sourceKeys = mergedModel
+    ? new Set(mergedModel.sources.map((entry) => `${entry.provider}\0${entry.model}`))
+    : null;
+  const usage = mergeAnsweredUsage(environments, (bucket) =>
+    sourceKeys !== null
+      ? sourceKeys.has(`${bucket.provider}\0${bucket.model}`)
+      : bucket.provider === model.provider && bucket.model === model.model,
   );
-  const providers = [model.provider];
-  const presentation = PROVIDER_PRESENTATION[model.provider];
+  const providers = mergedModel ? mergedModel.providers : [model.provider];
+  const providerLabels = providers.map((entry) => PROVIDER_PRESENTATION[entry].label).join(", ");
   const costUnknown = isModelCostUnknown(model);
   const hitRate = cacheHitRate(model);
   const perMillion = costPerMillionTokens(model);
@@ -77,16 +90,24 @@ export function UsageModelDialog({
       <DialogPopup className="max-w-3xl">
         <DialogHeader>
           <div className="flex items-center gap-2">
-            <ProviderInstanceIcon
-              driverKind={presentation.driverKind}
-              displayName={presentation.label}
-              iconClassName="size-5"
-            />
+            <span className="flex shrink-0 items-center gap-1">
+              {providers.map((provider) => {
+                const presentation = PROVIDER_PRESENTATION[provider];
+                return (
+                  <ProviderInstanceIcon
+                    key={provider}
+                    driverKind={presentation.driverKind}
+                    displayName={presentation.label}
+                    iconClassName="size-5"
+                  />
+                );
+              })}
+            </span>
             <DialogTitle>{model.model}</DialogTitle>
           </div>
           <DialogDescription>
-            {presentation.label}
-            {costUnknown ? "" : ` · ${gt`${{ share: formatPercent(model.costShare) }} of cost`}`}
+            {providerLabels}
+            {costUnknown ? "" : ` (${gt`${{ share: formatPercent(model.costShare) }} of cost`})`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -113,6 +134,76 @@ export function UsageModelDialog({
               timeZone={chartWindow.timeZone}
               hour12={chartWindow.hour12}
             />
+
+            {mergedModel && mergedModel.sources.length > 1 ? (
+              <div className="flex flex-col gap-2">
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  <T>Sources</T>
+                </h3>
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-right text-muted-foreground">
+                      <th className="py-1.5 text-left font-normal">
+                        <T>Source</T>
+                      </th>
+                      <th className="py-1.5 pl-4 font-normal">
+                        <T>Cost</T>
+                      </th>
+                      <th className="py-1.5 pl-4 font-normal">
+                        <T context="column heading, percentage share">Share</T>
+                      </th>
+                      <th className="py-1.5 pl-4 font-normal">
+                        <T>Tokens</T>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mergedModel.sources.map((source) => {
+                      const sourcePresentation = PROVIDER_PRESENTATION[source.provider];
+                      const sourceShare =
+                        metric === "tokens"
+                          ? model.totalTokens > 0
+                            ? source.totalTokens / model.totalTokens
+                            : 0
+                          : model.costUsd > 0
+                            ? source.costUsd / model.costUsd
+                            : 0;
+                      return (
+                        <tr
+                          key={`${source.provider}:${source.model}`}
+                          className="border-b border-border/50 text-right text-muted-foreground tabular-nums"
+                        >
+                          <td className="py-1.5 text-left">
+                            <span className="flex items-center gap-2 text-foreground">
+                              <ProviderInstanceIcon
+                                driverKind={sourcePresentation.driverKind}
+                                displayName={sourcePresentation.label}
+                                iconClassName="size-3.5"
+                              />
+                              <span>{source.model}</span>
+                              <span className="text-muted-foreground">
+                                ({sourcePresentation.label})
+                              </span>
+                            </span>
+                          </td>
+                          <td className="py-1.5 pl-4 text-foreground">
+                            {isModelCostUnknown(source) ? (
+                              <span className="text-muted-foreground">
+                                <T>Unpriced</T>
+                              </span>
+                            ) : (
+                              formatUsd(source.costUsd, locale)
+                            )}
+                          </td>
+                          <td className="py-1.5 pl-4">{formatPercent(sourceShare)}</td>
+                          <td className="py-1.5 pl-4">{formatTokens(source.totalTokens)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
 
             <div className="grid gap-x-10 gap-y-8 sm:grid-cols-2">
               {costUnknown ? null : (

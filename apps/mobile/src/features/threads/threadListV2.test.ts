@@ -2005,3 +2005,143 @@ describe("queued messages keep a settled thread active", () => {
     expect(layout.settledCount).toBe(1);
   });
 });
+
+describe("long-running and scheduled shelf", () => {
+  const scheduledTaskMap = new Map([
+    [
+      `${environmentId}:scheduled-pinned`,
+      [
+        {
+          enabled: true,
+          schedule: { type: "every" as const, everyMs: 21_600_000 },
+        },
+      ] as any,
+    ],
+  ]);
+
+  const threads = [
+    makeThread({
+      id: ThreadId.make("short-active"),
+      title: "Short active",
+      createdAt: "2026-06-01T23:00:00.000Z",
+      updatedAt: "2026-06-01T23:30:00.000Z",
+      latestUserMessageAt: "2026-06-01T23:30:00.000Z",
+    }),
+    makeThread({
+      id: ThreadId.make("scheduled-pinned"),
+      title: "Scheduled pinned",
+      pinnedAt: "2026-05-30T00:00:00.000Z",
+      createdAt: "2026-05-30T00:00:00.000Z",
+      updatedAt: "2026-06-01T18:00:00.000Z",
+      latestUserMessageAt: "2026-06-01T18:00:00.000Z",
+    }),
+    makeThread({
+      id: ThreadId.make("multiday-active"),
+      title: "Multi-day active",
+      createdAt: "2026-05-29T00:00:00.000Z",
+      updatedAt: "2026-06-01T12:00:00.000Z",
+      latestUserMessageAt: "2026-06-01T12:00:00.000Z",
+    }),
+    Object.assign(
+      makeThread({
+        id: ThreadId.make("dismissed-multiday"),
+        title: "Dismissed multi-day",
+        createdAt: "2026-05-29T00:00:00.000Z",
+        updatedAt: "2026-06-01T10:00:00.000Z",
+        latestUserMessageAt: "2026-06-01T10:00:00.000Z",
+      }),
+      { tags: ["t3:long-task:dismissed"] },
+    ),
+  ];
+
+  it("places scheduled and multi-day threads into a top-of-list collapsible shelf right after pinned (keeping settled scheduled tasks inside it)", () => {
+    const settledScheduled = makeThread({
+      id: ThreadId.make("scheduled-settled"),
+      title: "Scheduled settled",
+      settledOverride: "settled",
+      settledAt: "2026-06-01T22:00:00.000Z",
+      createdAt: "2026-05-30T00:00:00.000Z",
+      updatedAt: "2026-06-01T22:00:00.000Z",
+      latestUserMessageAt: "2026-06-01T22:00:00.000Z",
+    });
+    const mapWithSettled = new Map([
+      ...scheduledTaskMap,
+      [
+        `${environmentId}:scheduled-settled`,
+        [{ enabled: true, schedule: { type: "every" as const, everyMs: 21_600_000 } }] as any,
+      ],
+    ]);
+    const allThreads = [
+      makeThread({
+        id: ThreadId.make("pinned-short"),
+        title: "Pinned short",
+        pinnedAt: "2026-06-01T23:45:00.000Z",
+        createdAt: "2026-06-01T23:30:00.000Z",
+        updatedAt: "2026-06-01T23:45:00.000Z",
+        latestUserMessageAt: "2026-06-01T23:45:00.000Z",
+      }),
+      ...threads,
+      settledScheduled,
+    ];
+    const collapsedLayout = buildThreadListV2Items({
+      threads: allThreads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      scheduledTasksByScopedThread: mapWithSettled,
+      longRunningShelfExpanded: false,
+      selectedThreadKey: `${environmentId}:scheduled-pinned`,
+    });
+    expect(collapsedLayout.longRunningCount).toBe(3);
+    expect(collapsedLayout.settledCount).toBe(0);
+    const collapsedItems = buildThreadListV2ListItems({
+      items: collapsedLayout.items,
+      pendingTasks: [],
+      longRunningCount: collapsedLayout.longRunningCount,
+      longRunningShelfExpanded: false,
+      longRunningShelfHeaderIndex: collapsedLayout.longRunningShelfHeaderIndex,
+      longRunningShelfEndIndex: collapsedLayout.longRunningShelfEndIndex,
+    });
+    expect(
+      collapsedItems.map((entry) =>
+        entry.type === "v2-thread" ? entry.item.thread.id : entry.type,
+      ),
+    ).toEqual([
+      "pinned-short",
+      "v2-long-running-shelf",
+      "scheduled-pinned",
+      "short-active",
+      "dismissed-multiday",
+    ]);
+
+    const expandedLayout = buildThreadListV2Items({
+      threads: allThreads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      scheduledTasksByScopedThread: mapWithSettled,
+      longRunningShelfExpanded: true,
+    });
+    const expandedItems = buildThreadListV2ListItems({
+      items: expandedLayout.items,
+      pendingTasks: [],
+      longRunningCount: expandedLayout.longRunningCount,
+      longRunningShelfExpanded: true,
+      longRunningShelfHeaderIndex: expandedLayout.longRunningShelfHeaderIndex,
+      longRunningShelfEndIndex: expandedLayout.longRunningShelfEndIndex,
+    });
+    expect(
+      expandedItems.map((entry) =>
+        entry.type === "v2-thread" ? entry.item.thread.id : entry.type,
+      ),
+    ).toEqual([
+      "pinned-short",
+      "v2-long-running-shelf",
+      "scheduled-pinned",
+      "scheduled-settled",
+      "multiday-active",
+      "short-active",
+      "dismissed-multiday",
+    ]);
+  });
+});

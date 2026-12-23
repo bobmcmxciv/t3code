@@ -92,7 +92,8 @@ describe("detectComposerTrigger", () => {
     ["[", "8737", "]"],
     ["{", "8737", "}"],
     ["【", "修正", "】"],
-  ])("keeps brackets outside the PR range after %j", (prefix, query, suffix) => {
+    ["参考 ", "轨交v2.4/方案:1", ""],
+  ])("keeps brackets outside the PR/thread # range after %j", (prefix, query, suffix) => {
     const text = `${prefix}#${query}`;
     expect(detectComposerTrigger(`${text}${suffix}`, text.length)).toEqual({
       kind: "pull-request",
@@ -119,6 +120,8 @@ describe("detectComposerTrigger", () => {
 
   it.each([
     "# Heading",
+    "##",
+    "## Heading",
     "#\u0301",
     "issue#123",
     "https://example.com/#123",

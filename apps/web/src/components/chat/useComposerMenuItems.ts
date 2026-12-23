@@ -1,4 +1,4 @@
-import { useGT, useMessages } from "gt-react";
+import { useGT, useLocale, useMessages } from "gt-react";
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
@@ -71,6 +71,7 @@ export function useComposerMenuItems({
   linkedEnvironments,
   gitCwd,
   activeThreadId,
+  activeProjectId = null,
   pullRequestProjectId,
   pullRequestRepository,
   threadPullRequests,
@@ -91,6 +92,7 @@ export function useComposerMenuItems({
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly gitCwd: string | null;
   readonly activeThreadId: ThreadId | null;
+  readonly activeProjectId?: ProjectId | null;
   readonly pullRequestProjectId: ProjectId | null;
   readonly pullRequestRepository: string | null;
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
@@ -110,6 +112,7 @@ export function useComposerMenuItems({
   };
 }) {
   const gt = useGT();
+  const isZhLocale = useLocale().toLowerCase().startsWith("zh");
   const messages = useMessages();
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
@@ -127,14 +130,16 @@ export function useComposerMenuItems({
   const settledPullRequestTextQuery =
     pullRequestTextQuery === debouncedPullRequestTextQuery ? pullRequestTextQuery : null;
   const isPathTrigger = composerTriggerKind === "path";
+  const isPullRequestTrigger = composerTriggerKind === "pull-request";
+  const isThreadCapableTrigger = isPathTrigger || isPullRequestTrigger;
   const threadMentionQuery = parseComposerThreadQuery(pathTriggerQuery);
-  const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
+  const environmentThreadShells = useVisibleThreadShells(isThreadCapableTrigger);
   const projects = useProjects();
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
   useThreadSearch(
-    isPathTrigger ? [environmentId, ...linkedEnvironments.keys()] : [],
-    threadMentionQuery.searchQuery,
+    isThreadCapableTrigger ? [environmentId, ...linkedEnvironments.keys()] : [],
+    isPathTrigger ? threadMentionQuery.searchQuery : pullRequestTriggerQuery,
     { titlesOnly: true },
   );
   // The user's machines feed `@` machine matches; the catalog summary is cheap and stable.
@@ -221,6 +226,8 @@ export function useComposerMenuItems({
           environmentId,
           linkedEnvironments,
           excludeThreadId: activeThreadId,
+          currentProjectId: activeProjectId ?? pullRequestProjectId,
+          projects,
           query: composerTrigger.query,
           now,
         },
@@ -361,74 +368,109 @@ export function useComposerMenuItems({
           (skill.scope ? gt`${{ scope: skill.scope }} skill` : gt`Run provider skill`),
       }));
     }
-    if (
-      composerTrigger.kind === "pull-request" &&
-      pullRequestProjectId !== null &&
-      pullRequestRepository !== null
-    ) {
-      const exactPullRequest =
-        exactPullRequestLookup.data?.number === pullRequestTriggerNumber
-          ? [
-              {
-                ...exactPullRequestLookup.data,
-                // Only the host: the URL's full repository path would not match the project's selector.
-                host: legacyThreadPullRequestKey(exactPullRequestLookup.data).host,
-              },
-            ]
-          : [];
-      const matches = /^\d*$/u.test(composerTrigger.query)
-        ? filterComposerPullRequestMatches({
-            keyOf: threadPullRequestKeyOf,
-            entries: [...exactPullRequest, ...(pullRequestLookup.data?.entries ?? [])],
-            linked: linkedPullRequests,
-            projectId: pullRequestProjectId,
-            repository: pullRequestRepository,
-            query: composerTrigger.query,
-            limit: COMPOSER_PULL_REQUEST_RESULT_LIMIT,
-          })
-        : withLinkedComposerPullRequestsFirst({
-            keyOf: threadPullRequestKeyOf,
-            matches: rankPullRequestMatches(
-              (pullRequestLookup.data?.entries ?? []).filter((entry) => {
-                if (
-                  entry.projectId !== pullRequestProjectId ||
-                  entry.repository.trim().toLowerCase() !==
-                    pullRequestRepository.trim().toLowerCase()
-                ) {
-                  return false;
-                }
-                const provider = pullRequestLookup.data?.providers.find(
-                  (candidate) => candidate.host === entry.host,
-                );
-                return (
-                  provider?.searchesOnHost === true ||
-                  matchesPullRequestQuery(entry, composerTrigger.query)
-                );
-              }),
-              composerTrigger.query,
-            ),
-            linked: linkedPullRequests,
-            query: composerTrigger.query,
-            limit: COMPOSER_PULL_REQUEST_RESULT_LIMIT,
-          });
-      return matches.map((pullRequest) => ({
-        id: `pull-request:${pullRequest.projectId}:${threadPullRequestKeyOf(pullRequest)}`,
-        type: "pull-request",
-        pullRequest: {
-          number: pullRequest.number,
-          title: pullRequest.title,
-          url: pullRequest.url,
-          headBranch: pullRequest.headBranch,
-          baseBranch: pullRequest.baseBranch,
-          state: pullRequest.state,
-          isDraft: pullRequest.isDraft,
+    if (composerTrigger.kind === "pull-request") {
+      const threadItems = matchComposerThreadItems(
+        {
+          shells: environmentThreadShells,
+          environmentId,
+          linkedEnvironments,
+          excludeThreadId: activeThreadId,
+          currentProjectId: activeProjectId ?? pullRequestProjectId,
+          projects,
+          query: composerTrigger.query,
+          allowEmptyQuery: true,
+          limit: 12,
+          now,
         },
-        label: `#${pullRequest.number}`,
-        description:
-          pullRequest.repository.trim().toLowerCase() === pullRequestRepository.trim().toLowerCase()
-            ? pullRequest.title
-            : `${pullRequest.repository} · ${pullRequest.title}`,
-      }));
+        messages,
+      );
+      const pullRequestItems: ComposerCommandItem[] = (() => {
+        if (pullRequestProjectId === null || pullRequestRepository === null) {
+          return [];
+        }
+        const exactPullRequest =
+          exactPullRequestLookup.data?.number === pullRequestTriggerNumber
+            ? [
+                {
+                  ...exactPullRequestLookup.data,
+                  // Only the host: the URL's full repository path would not match the project's selector.
+                  host: legacyThreadPullRequestKey(exactPullRequestLookup.data).host,
+                },
+              ]
+            : [];
+        const matches = /^\d*$/u.test(composerTrigger.query)
+          ? filterComposerPullRequestMatches({
+              keyOf: threadPullRequestKeyOf,
+              entries: [...exactPullRequest, ...(pullRequestLookup.data?.entries ?? [])],
+              linked: linkedPullRequests,
+              projectId: pullRequestProjectId,
+              repository: pullRequestRepository,
+              query: composerTrigger.query,
+              limit: COMPOSER_PULL_REQUEST_RESULT_LIMIT,
+            })
+          : withLinkedComposerPullRequestsFirst({
+              keyOf: threadPullRequestKeyOf,
+              matches: rankPullRequestMatches(
+                (pullRequestLookup.data?.entries ?? []).filter((entry) => {
+                  if (
+                    entry.projectId !== pullRequestProjectId ||
+                    entry.repository.trim().toLowerCase() !==
+                      pullRequestRepository.trim().toLowerCase()
+                  ) {
+                    return false;
+                  }
+                  const provider = pullRequestLookup.data?.providers.find(
+                    (candidate) => candidate.host === entry.host,
+                  );
+                  return (
+                    provider?.searchesOnHost === true ||
+                    matchesPullRequestQuery(entry, composerTrigger.query)
+                  );
+                }),
+                composerTrigger.query,
+              ),
+              linked: linkedPullRequests,
+              query: composerTrigger.query,
+              limit: COMPOSER_PULL_REQUEST_RESULT_LIMIT,
+            });
+        return matches.map((pullRequest) => ({
+          id: `pull-request:${pullRequest.projectId}:${threadPullRequestKeyOf(pullRequest)}`,
+          type: "pull-request" as const,
+          pullRequest: {
+            number: pullRequest.number,
+            title: pullRequest.title,
+            url: pullRequest.url,
+            headBranch: pullRequest.headBranch,
+            baseBranch: pullRequest.baseBranch,
+            state: pullRequest.state,
+            isDraft: pullRequest.isDraft,
+          },
+          label: `#${pullRequest.number}`,
+          description:
+            pullRequest.repository.trim().toLowerCase() ===
+            pullRequestRepository.trim().toLowerCase()
+              ? pullRequest.title
+              : `${pullRequest.repository} · ${pullRequest.title}`,
+        }));
+      })();
+      if (
+        pullRequestTriggerNumber !== null &&
+        pullRequestItems.some(
+          (item) =>
+            item.type === "pull-request" && item.pullRequest.number === pullRequestTriggerNumber,
+        )
+      ) {
+        const exactPr = pullRequestItems.filter(
+          (item) =>
+            item.type === "pull-request" && item.pullRequest.number === pullRequestTriggerNumber,
+        );
+        const otherPrs = pullRequestItems.filter(
+          (item) =>
+            !(item.type === "pull-request" && item.pullRequest.number === pullRequestTriggerNumber),
+        );
+        return [...exactPr, ...threadItems, ...otherPrs];
+      }
+      return [...threadItems, ...pullRequestItems];
     }
     return [];
   })();
@@ -448,18 +490,12 @@ export function useComposerMenuItems({
       return gt`No skills found. Try / to browse provider commands.`;
     }
     if (composerTriggerKind === "pull-request") {
-      if (pullRequestProjectId === null || pullRequestRepository === null) {
-        return gt`Pull requests are not available for this project.`;
+      if (composerTrigger?.query) {
+        return isZhLocale
+          ? `未找到匹配「${composerTrigger.query}」的会话。`
+          : gt`No matching threads for ${{ query: composerTrigger.query }}.`;
       }
-      if (
-        pullRequestLookup.error !== null ||
-        pullRequestLookup.data?.errors.some((error) => error.projectId === pullRequestProjectId)
-      ) {
-        return gt`Pull requests could not be read for this project.`;
-      }
-      return composerTrigger?.query
-        ? gt`No pull request matches ${{ query: composerTrigger.query }}.`
-        : gt`No pull requests found in this repository.`;
+      return isZhLocale ? "暂无可引用的其他会话。" : gt`No threads available to reference.`;
     }
     return composerTriggerKind === "path"
       ? gt`No matching files or folders.`

@@ -28,6 +28,7 @@ import {
   recallCheckoutIsRepo,
   rememberCheckoutIsRepo,
   resolveThreadErrorBanner,
+  trimRememberedThreadTimelines,
 } from "./ChatView.logic";
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { deriveProviderInstanceEntries } from "../providerInstances";
@@ -1859,5 +1860,24 @@ describe("resolveThreadErrorBanner", () => {
     },
   ])("$name", ({ input, expected }) => {
     expect(resolveThreadErrorBanner(input)).toEqual(expected);
+  });
+});
+
+describe("remembered thread timeline memory cap", () => {
+  it("caps retained timelines at 6 and trims inactive entries when hidden", () => {
+    resetHeldThreadTimeline();
+    for (let i = 1; i <= 8; i += 1) {
+      rememberReadyThreadTimeline({ threadKey: `env:thread-${i}`, entries: [{ id: i }] });
+    }
+    expect(peekRememberedThreadTimeline("env:thread-1")).toBeNull();
+    expect(peekRememberedThreadTimeline("env:thread-2")).toBeNull();
+    expect(peekRememberedThreadTimeline("env:thread-3")).toEqual([{ id: 3 }]);
+    expect(peekRememberedThreadTimeline("env:thread-8")).toEqual([{ id: 8 }]);
+
+    trimRememberedThreadTimelines(2);
+    expect(peekRememberedThreadTimeline("env:thread-6")).toBeNull();
+    expect(peekRememberedThreadTimeline("env:thread-7")).toEqual([{ id: 7 }]);
+    expect(peekRememberedThreadTimeline("env:thread-8")).toEqual([{ id: 8 }]);
+    resetHeldThreadTimeline();
   });
 });

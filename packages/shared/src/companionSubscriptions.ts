@@ -6,6 +6,16 @@ export interface CompanionSubscriptionWindow {
   readonly status: string;
 }
 
+export interface CompanionSubscriptionUsageTotals {
+  readonly turns: number;
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens?: number;
+  readonly costUsd?: number;
+  readonly hostCount?: number;
+}
+
 export interface CompanionSubscriptionCard {
   readonly provider: string;
   readonly accountKey: string;
@@ -17,6 +27,7 @@ export interface CompanionSubscriptionCard {
   readonly machines: readonly string[];
   readonly polledBy: string;
   readonly reportedAt?: number | null;
+  readonly usageTotals?: CompanionSubscriptionUsageTotals | null;
 }
 
 export interface CompanionBrandTheme {
@@ -63,6 +74,11 @@ export const COMPANION_PROVIDER_BRANDS: Readonly<Record<string, CompanionBrandTh
     color: "#94A3B8",
     shortCode: "GK",
     nativeDriver: "grok",
+  },
+  "opencode-go": {
+    label: "OpenCode Go",
+    color: "#06B6D4",
+    shortCode: "OG",
   },
   glm: {
     label: "智谱 GLM",
@@ -209,4 +225,80 @@ export function formatCompanionResetCountdown(resetsAt: number | null, now: numb
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export interface PiSubProviderUsageRollup {
+  readonly subProvider: string;
+  readonly label: string;
+  readonly color: string;
+  readonly totalTokens: number;
+  readonly costUsd: number;
+  readonly records: number;
+  readonly modelCount: number;
+}
+
+function normalizePiSubProviderSlug(raw: string): string {
+  const slug = raw.trim().toLowerCase();
+  if (slug === "opencode_go" || slug === "opencodego") return "opencode-go";
+  if (slug === "zhipu-coding-plan" || slug === "zai" || slug === "zhipu") return "glm";
+  if (slug === "alibaba-token-plan" || slug === "alibaba-coding-plan" || slug === "dashscope") {
+    return "qwen";
+  }
+  if (slug === "kimi-code" || slug === "moonshot") return "kimi";
+  if (slug === "cx2cc-ecs") return "cx2cc";
+  if (slug === "claude") return "anthropic";
+  if (slug === "codex" || slug === "openai") return "openai-codex";
+  if (slug === "grok" || slug === "xai") return "xai-oauth";
+  return slug;
+}
+
+/**
+ * Aggregates `<subProvider>/<model>` usage entries recorded under `provider === "pi"` (OMP)
+ * so the Usage Tokens and Cost tabs show per-subscription total consumption (such as OpenCode Go)
+ * across all selected environments.
+ */
+export function summarizePiSubProviderUsage(
+  models: ReadonlyArray<{
+    readonly provider: string;
+    readonly model: string;
+    readonly totalTokens: number;
+    readonly costUsd: number;
+    readonly records: number;
+  }>,
+  metric: "tokens" | "cost" = "tokens",
+): PiSubProviderUsageRollup[] {
+  const byKey = new Map<
+    string,
+    { totalTokens: number; costUsd: number; records: number; modelCount: number }
+  >();
+  for (const item of models) {
+    if (item.provider !== "pi") continue;
+    const slashIdx = item.model.indexOf("/");
+    if (slashIdx <= 0) continue;
+    const norm = normalizePiSubProviderSlug(item.model.slice(0, slashIdx));
+    if (!norm) continue;
+    const existing = byKey.get(norm) ?? { totalTokens: 0, costUsd: 0, records: 0, modelCount: 0 };
+    existing.totalTokens += item.totalTokens;
+    existing.costUsd += item.costUsd;
+    existing.records += item.records;
+    existing.modelCount += 1;
+    byKey.set(norm, existing);
+  }
+  return [...byKey.entries()]
+    .map(([subProvider, stats]) => {
+      const brand = companionBrandFor(subProvider);
+      return {
+        subProvider,
+        label: brand.label,
+        color: brand.color,
+        ...stats,
+      };
+    })
+    .sort((a, b) => {
+      if (a.subProvider === "opencode-go" && b.subProvider !== "opencode-go") return -1;
+      if (b.subProvider === "opencode-go" && a.subProvider !== "opencode-go") return 1;
+      return metric === "cost"
+        ? b.costUsd - a.costUsd || b.totalTokens - a.totalTokens
+        : b.totalTokens - a.totalTokens;
+    });
 }

@@ -539,6 +539,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   > {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+    const hostEnv = yield* HostProcess.Environment;
     const backendExposure = yield* serverExposure.backendConfig;
 
     const bootstrap = {
@@ -578,6 +579,14 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       env: {
         ...backendChildEnvPatch(),
         ELECTRON_RUN_AS_NODE: "1",
+        // Keep the local Electron-spawned backend heap bounded so V8 triggers GC promptly instead of drifting to 350+ MB RSS.
+        ...(hostEnv.NODE_OPTIONS?.includes("--max-old-space-size")
+          ? {}
+          : {
+              NODE_OPTIONS: hostEnv.NODE_OPTIONS?.trim()
+                ? `${hostEnv.NODE_OPTIONS.trim()} --max-old-space-size=512`
+                : "--max-old-space-size=512",
+            }),
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,

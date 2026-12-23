@@ -12,7 +12,7 @@ import type {
 } from "@t3tools/contracts";
 import type { ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
-import { msg, useMessages } from "gt-react-native";
+import { msg, useLocale, useMessages } from "gt-react-native";
 import { memo } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ViewStyle } from "react-native";
 
@@ -48,6 +48,8 @@ export type ComposerCommandItem =
       readonly thread: ScopedThreadRef;
       readonly label: string;
       readonly description: string;
+      readonly isCurrentProject?: boolean;
+      readonly projectTitle?: string | null;
     }
   | {
       readonly id: string;
@@ -143,11 +145,21 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
 function groupLabel(
   triggerKind: ComposerTriggerKind | null,
   items: ReadonlyArray<ComposerCommandItem>,
+  isZhLocale: boolean,
   resolve: MessageResolver,
 ): string | null {
   switch (triggerKind) {
-    case "pull-request":
+    case "pull-request": {
+      const hasThreads = items.some((item) => item.type === "thread");
+      const hasPrs = items.some((item) => item.type === "pull-request");
+      if (hasThreads && hasPrs) {
+        return isZhLocale ? "会话与 PR · 本项目优先" : "Threads & Pull Requests";
+      }
+      if (hasThreads || items.length === 0) {
+        return isZhLocale ? "会话 · 本项目优先" : "Threads · Current Project First";
+      }
       return resolve(msg("Pull requests"));
+    }
     case "slash-command":
       return resolve(msg("Commands"));
     case "skill":
@@ -164,6 +176,7 @@ function groupLabel(
 function emptyText(
   triggerKind: ComposerTriggerKind | null,
   isLoading: boolean,
+  isZhLocale: boolean,
   resolve: MessageResolver,
 ): string {
   if (isLoading) {
@@ -171,7 +184,7 @@ function emptyText(
   }
   switch (triggerKind) {
     case "pull-request":
-      return resolve(msg("No matching pull requests."));
+      return isZhLocale ? "未找到匹配的会话。" : "No matching threads.";
     case "path":
       return resolve(msg("No matching mentions."));
     case "skill":
@@ -236,7 +249,9 @@ const CommandRow = memo(function CommandRow(props: {
       </Text>
       {props.item.description ? (
         <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-          {props.item.description}
+          {props.item.type === "thread" && props.item.isCurrentProject
+            ? `★ ${props.item.description}`
+            : props.item.description}
         </Text>
       ) : null}
     </Pressable>
@@ -247,7 +262,8 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
   props: ComposerCommandPopoverProps,
 ) {
   const m = useMessages();
-  const label = groupLabel(props.triggerKind, props.items, m);
+  const isZhLocale = useLocale().toLowerCase().startsWith("zh");
+  const label = groupLabel(props.triggerKind, props.items, isZhLocale, m);
 
   return (
     <PopoverSurface>
@@ -277,7 +293,7 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
       ) : (
         <View className="px-3.5 py-2.5">
           <Text className="text-xs text-foreground-tertiary">
-            {props.error ?? emptyText(props.triggerKind, props.isLoading, m)}
+            {props.error ?? emptyText(props.triggerKind, props.isLoading, isZhLocale, m)}
           </Text>
         </View>
       )}

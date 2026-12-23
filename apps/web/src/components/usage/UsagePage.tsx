@@ -1,5 +1,6 @@
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
+import { summarizePiSubProviderUsage } from "@t3tools/shared/companionSubscriptions";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
 import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
@@ -26,9 +27,12 @@ import {
 import {
   isCompatibleUsageContractVersion,
   isModelCostUnknown,
+  mergeModelsByCanonicalName,
   type DailyTotals,
   type HourlyTotals,
+  type MergedModelTotals,
   type MergedUsage,
+  type ModelTotals,
 } from "@t3tools/shared/usageMerge";
 
 import { cn } from "../../lib/utils";
@@ -149,27 +153,40 @@ function selectUsageModel(key: string | null): void {
 
 function UsageModelDialogHost({
   models,
+  mergeModels,
   onSetPrice,
   ...dialogProps
 }: Omit<Parameters<typeof UsageModelDialog>[0], "model" | "onSetPrice" | "onClose"> & {
   readonly models: MergedUsage["models"];
+  readonly mergeModels: boolean;
   readonly onSetPrice: (model: string) => void;
 }) {
   const selectedKey = useAtomValue(selectedUsageModelKeyAtom);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the shared selected-model atom on unmount
   useEffect(() => () => selectUsageModel(null), []);
-  const model =
-    selectedKey === null
+  const mergedModel =
+    selectedKey !== null && selectedKey.startsWith("merged:")
+      ? mergeModelsByCanonicalName(models, dialogProps.metric).find(
+          (candidate) => `merged:${candidate.model}` === selectedKey,
+        )
+      : undefined;
+  const model: ModelTotals | MergedModelTotals | undefined =
+    mergedModel ??
+    (selectedKey === null
       ? undefined
-      : models.find((candidate) => `${candidate.provider}:${candidate.model}` === selectedKey);
+      : models.find((candidate) => `${candidate.provider}:${candidate.model}` === selectedKey));
   if (model === undefined) return null;
+  const priceTargetModel =
+    mergeModels && mergedModel !== undefined
+      ? (mergedModel.sources.find((source) => source.unpricedTokens > 0)?.model ?? mergedModel.model)
+      : model.model;
   return (
     <UsageModelDialog
       {...dialogProps}
       model={model}
       onSetPrice={() => {
         selectUsageModel(null);
-        onSetPrice(model.model);
+        onSetPrice(priceTargetModel);
       }}
       onClose={() => selectUsageModel(null)}
     />
@@ -209,6 +226,7 @@ export function UsagePage() {
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);
+  const mergeModels = preferences.mergeModels === true;
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
   const {
@@ -574,6 +592,8 @@ export function UsagePage() {
                 hiddenProviders={hiddenProviders}
                 refreshingUsage={refreshingUsage}
                 showChatGptSharing={showChatGptSharing}
+                mergeModels={mergeModels}
+                onMergeModelsChange={(next) => updatePreferences({ mergeModels: next })}
                 onSelectModel={selectUsageModel}
               />
             )}
@@ -583,6 +603,7 @@ export function UsagePage() {
       {showingLimits ? null : (
         <UsageModelDialogHost
           models={merged.models}
+          mergeModels={mergeModels}
           environments={shown?.environments ?? selectedEnvironments}
           metric={metric === "tokens" ? "tokens" : "cost"}
           chartWindow={{
@@ -622,6 +643,8 @@ function UsageOverview({
   hiddenProviders,
   refreshingUsage,
   showChatGptSharing,
+  mergeModels,
+  onMergeModelsChange,
   onSelectModel,
 }: {
   readonly merged: MergedUsage;
@@ -635,6 +658,8 @@ function UsageOverview({
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly refreshingUsage: boolean;
   readonly showChatGptSharing: boolean;
+  readonly mergeModels: boolean;
+  readonly onMergeModelsChange: (mergeModels: boolean) => void;
   readonly onSelectModel: (key: string) => void;
 }) {
   const gt = useGT();
@@ -670,15 +695,20 @@ function UsageOverview({
   const breakdownPeriods: readonly (DailyTotals | HourlyTotals)[] = (
     shownHourly ? merged.hourly : merged.daily
   ).toReversed();
-  const breakdownModels =
-    breakdown === "model" && metric === "tokens"
-      ? sortModelsByTokens(merged.models)
+  const breakdownModels: readonly (ModelTotals | MergedModelTotals)[] =
+    breakdown === "model"
+      ? mergeModels
+        ? mergeModelsByCanonicalName(merged.models, metric)
+        : metric === "tokens"
+          ? sortModelsByTokens(merged.models)
+          : merged.models
       : merged.models;
   const breakdownPeak = breakdownModels.reduce(
     (peak, model) => Math.max(peak, metric === "tokens" ? model.totalTokens : model.costUsd),
     0,
   );
   const rankedProviders = rankProvidersByMetric(activeProviders, merged.providers, metric);
+  const piSubProviders = summarizePiSubProviderUsage(merged.models, metric);
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-4">
@@ -808,6 +838,35 @@ function UsageOverview({
                       )}`
                     : gt`${{ share: formatPercent(share) }} of tokens · ${{ cost: formatUsd(totals?.costUsd ?? 0, locale) }}`}
                 </p>
+                {provider === "pi" && piSubProviders.length > 0 && !awaitingData ? (
+                  <div className="mt-1 flex flex-col gap-1 border-s border-border/70 ps-3">
+                    {piSubProviders.map((sub) => (
+                      <div
+                        key={sub.subProvider}
+                        className="flex items-baseline justify-between gap-2 text-xs"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            aria-hidden
+                            className="size-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: sub.color }}
+                          />
+                          <span className="truncate font-medium text-foreground/90">
+                            {sub.label}
+                          </span>
+                          <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                            {sub.modelCount}m
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-medium text-foreground/90 tabular-nums">
+                          {metric === "cost"
+                            ? formatUsd(sub.costUsd, locale)
+                            : formatTokens(sub.totalTokens)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             );
           })}
@@ -903,30 +962,48 @@ function UsageOverview({
       ) : null}
 
       <section className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-medium text-foreground">
             <T>Breakdown</T>
           </h2>
-          <ToggleGroup
-            aria-label={gt`Usage breakdown`}
-            variant="segmented"
-            value={[breakdown]}
-            onValueChange={(next) => {
-              const value = next[0];
-              if (value === "model" || value === "time") setBreakdown(value);
-            }}
-          >
-            {(
-              [
-                { value: "model", label: gt`Model` },
-                { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
-              ] as const
-            ).map((option) => (
-              <Toggle key={option.value} value={option.value}>
-                {option.label}
-              </Toggle>
-            ))}
-          </ToggleGroup>
+          <div className="flex flex-wrap items-center gap-2">
+            {breakdown === "model" ? (
+              <ToggleGroup
+                aria-label={gt`Model grouping`}
+                variant="segmented"
+                value={[mergeModels ? "merged" : "source"]}
+                onValueChange={(next) => {
+                  const value = next[0];
+                  if (value === "merged" || value === "source") {
+                    onMergeModelsChange(value === "merged");
+                  }
+                }}
+              >
+                <Toggle value="source">{gt`By source`}</Toggle>
+                <Toggle value="merged">{gt`Merged`}</Toggle>
+              </ToggleGroup>
+            ) : null}
+            <ToggleGroup
+              aria-label={gt`Usage breakdown`}
+              variant="segmented"
+              value={[breakdown]}
+              onValueChange={(next) => {
+                const value = next[0];
+                if (value === "model" || value === "time") setBreakdown(value);
+              }}
+            >
+              {(
+                [
+                  { value: "model", label: gt`Model` },
+                  { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
+                ] as const
+              ).map((option) => (
+                <Toggle key={option.value} value={option.value}>
+                  {option.label}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          </div>
         </div>
 
         {breakdown === "model" ? (
@@ -957,11 +1034,23 @@ function UsageOverview({
                 </tr>
               ) : (
                 breakdownModels.map((model, index) => {
-                  const key = `${model.provider}:${model.model}`;
+                  const mergedRow = "sources" in model ? model : null;
+                  const key = mergedRow
+                    ? `merged:${model.model}`
+                    : `${model.provider}:${model.model}`;
                   const value = metric === "tokens" ? model.totalTokens : model.costUsd;
                   const hasBar = value > 0 && breakdownPeak > 0;
                   const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
-                  const rowFigures = figureClass(loadingProviders.has(model.provider));
+                  const rowProviders = mergedRow ? mergedRow.providers : [model.provider];
+                  const rowFigures = figureClass(
+                    rowProviders.some((provider) => loadingProviders.has(provider)),
+                  );
+                  const providerSummary =
+                    mergedRow && mergedRow.providers.length > 1
+                      ? mergedRow.providers
+                          .map((provider) => PROVIDER_PRESENTATION[provider].label)
+                          .join(", ")
+                      : null;
                   return (
                     <tr
                       key={key}
@@ -973,22 +1062,61 @@ function UsageOverview({
                           type="button"
                           onClick={() => onSelectModel(key)}
                           className={cn(
-                            "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
+                            "flex flex-wrap items-center gap-x-2 gap-y-0.5 text-left text-foreground outline-none after:absolute after:inset-0",
                             !hasBar && "py-0.5",
                           )}
                         >
-                          <ProviderMark provider={model.provider} className="size-3.5" />
-                          {model.model}
+                          <span className="flex shrink-0 items-center gap-1">
+                            {rowProviders.map((provider) => (
+                              <ProviderMark
+                                key={provider}
+                                provider={provider}
+                                className="size-3.5"
+                              />
+                            ))}
+                          </span>
+                          <span>{model.model}</span>
+                          {providerSummary ? (
+                            <span className="text-2xs text-muted-foreground">
+                              {providerSummary}
+                            </span>
+                          ) : null}
                         </button>
                         {hasBar ? (
                           <div aria-hidden className={cn("mt-1 h-0.5 max-w-48", rowFigures)}>
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
-                                backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
-                              }}
-                            />
+                            {mergedRow && mergedRow.byProvider.length > 1 ? (
+                              <div
+                                className="flex h-full overflow-hidden rounded-full"
+                                style={{
+                                  width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
+                                }}
+                              >
+                                {mergedRow.byProvider.map((segment) => {
+                                  const segVal =
+                                    metric === "tokens" ? segment.totalTokens : segment.costUsd;
+                                  if (segVal <= 0) return null;
+                                  return (
+                                    <div
+                                      key={segment.provider}
+                                      className="h-full"
+                                      style={{
+                                        flexGrow: segVal,
+                                        backgroundColor:
+                                          PROVIDER_PRESENTATION[segment.provider].color,
+                                      }}
+                                    />
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
+                                  backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
+                                }}
+                              />
+                            )}
                           </div>
                         ) : null}
                       </td>

@@ -1116,13 +1116,25 @@ export const make = Effect.gen(function* () {
         }
       }
     }
+    const importedRateModelFor = (provider: UsageProviderKind, model: string): string | undefined => {
+      const fromDriver = providerRateModels.get(provider)?.(model);
+      if (fromDriver !== undefined && fromDriver !== model) return fromDriver;
+      if (provider === "claude") {
+        const stripped = model.replace(/-(?:extra-low|low|medium|high|xhigh)$/, "");
+        if (stripped !== model) return stripped;
+      }
+      if (provider === "grok" && model.includes("/")) {
+        return model.slice(model.lastIndexOf("/") + 1);
+      }
+      return fromDriver;
+    };
     const importedEntriesInWindow: ImportedUsageEntry[] = [];
     if (importedArchive !== null) {
       for (const entry of importedArchive.entries) {
         const ts = importedDayToTimestampMs(entry.day);
         if (!Number.isFinite(ts) || !inWindow(ts)) continue;
         importedEntriesInWindow.push(entry);
-        addRateModel(entry.model);
+        addRateModel(entry.model, importedRateModelFor(entry.provider, entry.model));
       }
     }
     // A saved answer prices with saved rates and the full scan after it refetches.
@@ -1285,12 +1297,14 @@ export const make = Effect.gen(function* () {
       for (const entry of importedEntriesInWindow) {
         const timestampMs = importedDayToTimestampMs(entry.day);
         const sourcePath = importedSourcePath(importedArchive.sourceId, entry.provider);
+        const rateModel = importedRateModelFor(entry.provider, entry.model);
         const added = aggregator.add(
           {
             provider: entry.provider,
             sessionId: "",
             timestampMs,
             model: entry.model,
+            ...(rateModel === undefined ? {} : { rateModel }),
             totals: entry.totals,
             reportedCostUsd: null,
             dedupeKey: null,

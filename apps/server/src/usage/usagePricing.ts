@@ -156,12 +156,18 @@ function readContextTiers(entry: LiteLlmEntry, base: TokenRates): ContextTier[] 
 // LiteLLM prefixes for the model makers' own APIs; their price beats a cloud's or reseller's for a bare name.
 const FIRST_PARTY_PROVIDERS = new Set([
   "anthropic",
+  "dashscope",
   "deepseek",
+  "devin",
   "gemini",
   "meta",
   "mistral",
+  "moonshot",
   "openai",
+  "qwencloud",
   "xai",
+  "zai",
+  "zhipu",
 ]);
 
 /** Drops models missing input or output rates to avoid understating cost. */

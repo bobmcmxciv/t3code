@@ -455,6 +455,10 @@
       "types": "./src/state/threadSort.ts",
       "default": "./src/state/threadSort.ts"
     },
+    "./state/thread-long-running": {
+      "types": "./src/state/threadLongRunning.ts",
+      "default": "./src/state/threadLongRunning.ts"
+    },
     "./state/thread-inbox": {
       "types": "./src/state/threadInbox.ts",
       "default": "./src/state/threadInbox.ts"

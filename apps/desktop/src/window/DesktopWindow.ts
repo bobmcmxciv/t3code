@@ -97,6 +97,7 @@ const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linu
 const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
 const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
+const MAIN_WINDOW_IDLE_MEMORY_TRIM_MS = 60_000;
 const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
 const RENDERER_RECOVERY_RELOAD_DELAY_MS = 500;
 const RENDERER_RECOVERY_MAX_ATTEMPTS = 3;
@@ -891,11 +892,44 @@ export const make = Effect.gen(function* () {
       event.preventDefault();
       window.setTitle(environment.displayName);
     });
+    let idleMemoryTrimFiber: Fiber.Fiber<void, never> | undefined;
+    const cancelIdleMemoryTrim = () => {
+      if (idleMemoryTrimFiber === undefined) return;
+      const fiber = idleMemoryTrimFiber;
+      idleMemoryTrimFiber = undefined;
+      runFork(Fiber.interrupt(fiber));
+    };
+    const scheduleIdleMemoryTrim = () => {
+      cancelIdleMemoryTrim();
+      if (window.isDestroyed()) return;
+      idleMemoryTrimFiber = runFork(
+        Effect.sleep(MAIN_WINDOW_IDLE_MEMORY_TRIM_MS).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              idleMemoryTrimFiber = undefined;
+              if (window.isDestroyed() || window.isFocused()) return;
+              // Trim compiled JS/WASM code caches while hidden without evicting HTTP disk cache.
+              const session = window.webContents.session;
+              if (typeof session?.clearCodeCaches === "function") {
+                void session.clearCodeCaches({}).catch(() => undefined);
+              }
+            }),
+          ),
+        ),
+      );
+    };
+
     window.on("resize", scheduleBoundsPersist);
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
     window.on("unmaximize", scheduleBoundsPersist);
+    window.on("hide", scheduleIdleMemoryTrim);
+    window.on("minimize", scheduleIdleMemoryTrim);
+    window.on("show", cancelIdleMemoryTrim);
+    window.on("restore", cancelIdleMemoryTrim);
+    window.on("focus", cancelIdleMemoryTrim);
     window.on("close", () => {
+      cancelIdleMemoryTrim();
       runFork(flushBoundsPersist);
     });
 

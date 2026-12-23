@@ -56,6 +56,7 @@ import {
   formatResetsIn,
   resetCreditChoices,
 } from "@t3tools/shared/usageLimitsCopy";
+import { formatTokens } from "@t3tools/shared/usageFormat";
 
 function accountInitials(email: string): string {
   const [local = "", domain = ""] = email.split("@");
@@ -889,6 +890,24 @@ function CompanionSubscriptionSection({
 
       {card.error && card.windows.length === 0 && !hasBalance ? (
         <p className="text-2xs text-warning break-words">{card.error}</p>
+      ) : null}
+
+      {card.usageTotals ? (
+        <div
+          className="mt-0.5 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-2xs"
+          style={{
+            backgroundColor: `${brand.color}14`,
+            border: `1px solid ${brand.color}40`,
+          }}
+        >
+          <span className="text-muted-foreground">跨机累计总用量</span>
+          <span className="font-semibold text-foreground tabular-nums">
+            {formatTokens(card.usageTotals.totalTokens)} tokens · {card.usageTotals.turns} 轮
+            {card.usageTotals.hostCount && card.usageTotals.hostCount > 0
+              ? ` · ${card.usageTotals.hostCount} 主机`
+              : ""}
+          </span>
+        </div>
       ) : null}
     </section>
   );

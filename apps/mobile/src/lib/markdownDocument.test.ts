@@ -117,3 +117,67 @@ describe("bare URLs next to CJK text", () => {
     expect(render(markdown)).toBe(markdown);
   });
 });
+
+function collectMathFromEnrichedAst(
+  node: Awaited<ReturnType<typeof parseEnrichedMarkdown>>,
+  formulas: Array<{ type: string; tex: string }> = [],
+) {
+  if (node.type === "LatexMathInline" || node.type === "LatexMathDisplay") {
+    const tex =
+      node.content ??
+      (node.children ?? []).map((child) => child.content ?? "").join("");
+    formulas.push({ type: node.type, tex });
+  }
+  for (const child of node.children ?? []) {
+    collectMathFromEnrichedAst(child, formulas);
+  }
+  return formulas;
+}
+
+describe("LaTeX formulas next to CJK punctuation and letters", () => {
+  it("parses all inline and display formulas surrounded by Chinese full-width punctuation", async () => {
+    const shmetroExcerpt = [
+      "- 按《地铁设计规范》(GB 50157) 与《市域（郊）铁路设计规范》(TB 10624) 未被平衡横向加速度与超高包络（$V_{\\max}(R) = 3.6\\sqrt{a_{\\text{lat,eff}} R}$，$a_{\\text{lat,eff}} \\approx 0.80\\sim0.88\\text{ m/s}^2$）：",
+      "  - $R = 300\\sim400\\text{ m}$：$V_{\\max} \\approx 58\\sim68\\text{ km/h}$（连 `80A` 普线都需制动降速）；",
+      "  - $R \\ge 1,300\\sim1,600\\text{ m}$：$V_{\\max} \\ge 140\\sim160\\text{ km/h}$（`160 km/h` 市域快铁不限速门槛）。",
+      "  - 实测走廊折线存在 32~43 处 $R \\approx 285\\sim523\\text{ m}$ 的路口折弯。",
+    ].join("\n");
+    const tree = await parseEnrichedMarkdown(render(shmetroExcerpt), { latexMath: true });
+    expect(collectMathFromEnrichedAst(tree)).toEqual([
+      { type: "LatexMathInline", tex: "V_{\\max}(R) = 3.6\\sqrt{a_{\\text{lat,eff}} R}" },
+      { type: "LatexMathInline", tex: "a_{\\text{lat,eff}} \\approx 0.80\\sim0.88\\text{ m/s}^2" },
+      { type: "LatexMathInline", tex: "R = 300\\sim400\\text{ m}" },
+      { type: "LatexMathInline", tex: "V_{\\max} \\approx 58\\sim68\\text{ km/h}" },
+      { type: "LatexMathInline", tex: "R \\ge 1,300\\sim1,600\\text{ m}" },
+      { type: "LatexMathInline", tex: "V_{\\max} \\ge 140\\sim160\\text{ km/h}" },
+      { type: "LatexMathInline", tex: "R \\approx 285\\sim523\\text{ m}" },
+    ]);
+  });
+
+  it("normalizes formulas directly adjacent to CJK letters for md4c while leaving currency prose and disabled math untouched", async () => {
+    const cjkProse = [
+      "其中距离$D_{\\text{ad}}$分别为610m，列车以$0.42\\text{ m/s}^2$重加速回$160\\text{ km/h}$净损，跨$\\ge 3$站直达。",
+      "",
+      "| 指标 | 公式 |",
+      "| - | - |",
+      "| 限速 | 阈值$V_{\\max}(R)$内 |",
+      "",
+      "价格是$5和$10美元。",
+    ].join("\n");
+    const rendered = render(cjkProse);
+    expect(render(`${BOM}${cjkProse}`)).toBe(`${BOM}${rendered}`);
+    expect(
+      markdownForNativeRendering(cjkProse, ENRICHED_INLINE_FILE_LINK_REGEX, { latexMath: false }),
+    ).toContain("其中距离$D_{\\text{ad}}$分别为610m");
+
+    const tree = await parseEnrichedMarkdown(rendered, { latexMath: true });
+    expect(collectMathFromEnrichedAst(tree)).toEqual([
+      { type: "LatexMathInline", tex: "D_{\\text{ad}}" },
+      { type: "LatexMathInline", tex: "0.42\\text{ m/s}^2" },
+      { type: "LatexMathInline", tex: "160\\text{ km/h}" },
+      { type: "LatexMathInline", tex: "\\ge 3" },
+      { type: "LatexMathInline", tex: "V_{\\max}(R)" },
+    ]);
+    expect(JSON.stringify(tree)).toContain("价格是$5和$10美元");
+  });
+});

@@ -77,6 +77,16 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
+import {
+  hashStaticContent,
+  selectStaticEncoding,
+  STATIC_ASSET_CACHE_MAX_ENTRY_BYTES,
+  STATIC_BROTLI_QUALITY,
+  STATIC_GZIP_LEVEL,
+  StaticAssetCache,
+  StaticBuildManifestCache,
+  type StaticCompressionEncoding,
+} from "./staticAssetCache.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -298,9 +308,17 @@ export const layerApiBodyLimit = HttpRouter.middleware(
   Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(API_MAX_BODY_BYTES)),
 ).layer;
 
-export const layerHttpCompression = HttpRouter.middleware(HttpMiddleware.compression(), {
-  global: true,
-});
+export const layerHttpCompression = HttpRouter.middleware(
+  HttpMiddleware.compression({
+    levels: {
+      br: STATIC_BROTLI_QUALITY,
+      gzip: STATIC_GZIP_LEVEL,
+    },
+  }),
+  {
+    global: true,
+  },
+);
 
 function withVaryOrigin(
   response: HttpServerResponse.HttpServerResponse,
@@ -706,42 +724,6 @@ export const layerAttachmentUploadRoute = Layer.mergeAll(
   layerAttachmentUploadChunkRoute,
 );
 
-const decodeBuildManifest = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Record(
-      Schema.String,
-      Schema.Struct({
-        file: Schema.String,
-        css: Schema.optional(Schema.Array(Schema.String)),
-        assets: Schema.optional(Schema.Array(Schema.String)),
-      }),
-    ),
-  ),
-);
-
-const loadImmutableBuildAssets = Effect.gen(function* () {
-  const config = yield* ServerConfig.ServerConfig;
-  const staticDir =
-    config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
-  if (!staticDir) return new Set<string>();
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  return yield* fileSystem.readFileString(path.join(staticDir, ".vite", "manifest.json")).pipe(
-    Effect.flatMap(decodeBuildManifest),
-    Effect.map(
-      (manifest) =>
-        new Set(
-          Object.values(manifest).flatMap((entry) => [
-            entry.file,
-            ...(entry.css ?? []),
-            ...(entry.assets ?? []),
-          ]),
-        ),
-    ),
-    Effect.orElseSucceed(() => new Set<string>()),
-  );
-});
-
 const openStaticFile = Effect.fn("openStaticFile")(function* (filePath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const pathInfo = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
@@ -770,6 +752,55 @@ const streamStaticFile = (file: FileSystem.File, size: bigint) =>
     }),
   );
 
+const readOpenedStaticFile = Effect.fn("readOpenedStaticFile")(function* (
+  file: FileSystem.File,
+  size: bigint,
+) {
+  const total = Number(size);
+  if (total === 0) return new Uint8Array(0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  while (offset < total) {
+    const remaining = total - offset;
+    const chunk = yield* file.readAlloc(remaining < 65_536 ? remaining : 65_536);
+    if (Option.isNone(chunk)) break;
+    out.set(chunk.value, offset);
+    offset += chunk.value.byteLength;
+  }
+  return offset === total ? out : out.subarray(0, offset);
+});
+
+const withCachedEncodingHeaders = (
+  headers: Record<string, string>,
+  encoding: StaticCompressionEncoding,
+): Record<string, string> => ({
+  ...headers,
+  Vary: "Accept-Encoding",
+  // "identity" tells Effect's compression middleware to opt out and strip the header.
+  "Content-Encoding": encoding,
+});
+
+const isUnchangedRequest = (
+  request: HttpServerRequest.HttpServerRequest,
+  etag: string | undefined,
+  lastModified: string | undefined,
+): boolean => {
+  // If-None-Match precedes dates and uses weak GET/HEAD comparison even across compression.
+  const ifNoneMatch = request.headers["if-none-match"];
+  const ifModifiedSince = request.headers["if-modified-since"];
+  return ifNoneMatch !== undefined
+    ? ifNoneMatch.split(",").some((value) => {
+        const candidate = value.trim();
+        return (
+          candidate === "*" ||
+          (etag !== undefined && candidate.replace(/^W\//i, "") === etag.slice(2))
+        );
+      })
+    : ifModifiedSince !== undefined &&
+        lastModified !== undefined &&
+        Date.parse(lastModified) <= Date.parse(ifModifiedSince);
+};
+
 // The app can approve agents and start threads in one click, so no other site may frame it.
 const SPA_FRAME_HEADERS = {
   "Content-Security-Policy": "frame-ancestors 'none'",
@@ -777,7 +808,7 @@ const SPA_FRAME_HEADERS = {
 };
 
 const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
-  function* (immutableBuildAssets: ReadonlySet<string>) {
+  function* (assetCache: StaticAssetCache, manifestCache: StaticBuildManifestCache) {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = requestUrl(request);
 
@@ -845,6 +876,46 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       }
     }
 
+    const acceptEncoding = request.headers["accept-encoding"];
+    const manifestSnapshot = yield* manifestCache.getSnapshot(staticRoot);
+    const initialRelativePath = path.relative(staticRoot, filePath).replaceAll("\\", "/");
+    const initialMimeType = Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream");
+    const initialImmutable =
+      initialMimeType !== "text/html" && manifestSnapshot.isImmutable(initialRelativePath);
+
+    // Zero-syscall fast path for content-hashed immutable Vite build assets already in memory LRU.
+    if (initialImmutable) {
+      const cached = assetCache.getImmutable(filePath, acceptEncoding);
+      if (cached) {
+        const cachedHeaders: Record<string, string> = {
+          "Cache-Control": "public, max-age=31536000, immutable",
+          ...(cached.etag ? { ETag: cached.etag } : {}),
+          ...(cached.lastModified ? { "Last-Modified": cached.lastModified } : {}),
+        };
+        if (isUnchangedRequest(request, cached.etag, cached.lastModified)) {
+          return HttpServerResponse.empty({
+            status: 304,
+            headers: { ...cachedHeaders, Vary: "Accept-Encoding" },
+          });
+        }
+        const encodedHeaders = withCachedEncodingHeaders(cachedHeaders, cached.encoding);
+        if (request.method === "HEAD") {
+          return HttpServerResponse.empty({
+            status: 200,
+            headers: {
+              ...encodedHeaders,
+              "Content-Type": cached.contentType,
+              "Content-Length": String(cached.bytes.byteLength),
+            },
+          });
+        }
+        return HttpServerResponse.uint8Array(cached.bytes, {
+          headers: encodedHeaders,
+          contentType: cached.contentType,
+        });
+      }
+    }
+
     let opened = yield* openStaticFile(filePath);
     if (!opened) {
       filePath = path.resolve(staticRoot, "index.html");
@@ -857,12 +928,9 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const mimeType = Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream");
     const isHtml = mimeType === "text/html";
 
-    // A hash-like name is not enough: custom static files can use the same naming pattern.
+    // A hash-like name is only trusted when staticRoot carries a Vite build manifest.
     const relativePath = path.relative(staticRoot, filePath).replaceAll("\\", "/");
-    const immutable =
-      !isHtml &&
-      /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath) &&
-      immutableBuildAssets.has(relativePath);
+    const immutable = !isHtml && manifestSnapshot.isImmutable(relativePath);
     const cacheControl = immutable ? "public, max-age=31536000, immutable" : "no-cache";
     const validators = (info: FileSystem.File.Info) => {
       // Deployments can preserve HTML size and mtime while changing its bundle URLs.
@@ -882,22 +950,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const etag = headers.ETag;
     const lastModified = headers["Last-Modified"];
 
-    // If-None-Match precedes dates and uses weak GET/HEAD comparison even across compression.
-    const ifNoneMatch = request.headers["if-none-match"];
-    const ifModifiedSince = request.headers["if-modified-since"];
-    const unchanged =
-      ifNoneMatch !== undefined
-        ? ifNoneMatch.split(",").some((value) => {
-            const candidate = value.trim();
-            return (
-              candidate === "*" ||
-              (etag !== undefined && candidate.replace(/^W\//i, "") === etag.slice(2))
-            );
-          })
-        : ifModifiedSince !== undefined &&
-          lastModified !== undefined &&
-          Date.parse(lastModified) <= Date.parse(ifModifiedSince);
-    if (!isHtml && unchanged) {
+    if (!isHtml && isUnchangedRequest(request, etag, lastModified)) {
       return HttpServerResponse.empty({
         status: 304,
         headers: { ...headers, Vary: "Accept-Encoding" },
@@ -910,15 +963,97 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       // Complete fallback reads before success headers; stream errors arrive too late for a 500.
       const bytes = yield* fileSystem.readFile(filePath);
       const info = yield* fileSystem.stat(filePath);
+      const fallbackHeaders: Record<string, string> = {
+        "Cache-Control": cacheControl,
+        ...(isHtml ? SPA_FRAME_HEADERS : {}),
+        ...validators({ ...info, size: ByteSize.bytes(bytes.byteLength) }),
+      };
+      if (bytes.byteLength <= STATIC_ASSET_CACHE_MAX_ENTRY_BYTES) {
+        const encoding = selectStaticEncoding(acceptEncoding, contentType, bytes.byteLength);
+        const key = isHtml
+          ? `html\0${filePath}\0${hashStaticContent(bytes)}\0${encoding}`
+          : `${filePath}\0${bytes.byteLength}\0${Option.match(info.mtime, { onNone: () => 0, onSome: (d) => d.getTime() })}\0${encoding}`;
+        const entry = yield* Effect.promise(() =>
+          assetCache.getOrCompress({
+            key,
+            encoding,
+            contentType,
+            rawSize: bytes.byteLength,
+            etag: fallbackHeaders.ETag,
+            lastModified: fallbackHeaders["Last-Modified"],
+            immutable,
+            immutableFilePath: immutable ? filePath : undefined,
+            loadRaw: () => Promise.resolve(bytes),
+          }),
+        );
+        return HttpServerResponse.uint8Array(entry.bytes, {
+          headers: withCachedEncodingHeaders(fallbackHeaders, entry.encoding),
+          contentType,
+        });
+      }
       return HttpServerResponse.uint8Array(bytes, {
-        headers: {
-          "Cache-Control": cacheControl,
-          ...(isHtml ? SPA_FRAME_HEADERS : {}),
-          ...validators({ ...info, size: ByteSize.bytes(bytes.byteLength) }),
-        },
+        headers: fallbackHeaders,
         contentType,
       });
     }
+
+    if (
+      opened.file !== null &&
+      request.method === "GET" &&
+      fileInfo.size <= BigInt(STATIC_ASSET_CACHE_MAX_ENTRY_BYTES)
+    ) {
+      const rawSize = Number(fileInfo.size);
+      const encoding = selectStaticEncoding(acceptEncoding, contentType, rawSize);
+      if (isHtml) {
+        const rawBytes = yield* readOpenedStaticFile(opened.file, fileInfo.size);
+        const htmlKey = `html\0${filePath}\0${hashStaticContent(rawBytes)}\0${encoding}`;
+        const entry = yield* Effect.promise(() =>
+          assetCache.getOrCompress({
+            key: htmlKey,
+            encoding,
+            contentType,
+            rawSize: rawBytes.byteLength,
+            immutable: false,
+            loadRaw: () => Promise.resolve(rawBytes),
+          }),
+        );
+        return HttpServerResponse.uint8Array(entry.bytes, {
+          headers: withCachedEncodingHeaders(headers, entry.encoding),
+          contentType,
+        });
+      }
+      const mtimeMs = Option.match(fileInfo.mtime, {
+        onNone: () => 0,
+        onSome: (date) => date.getTime(),
+      });
+      const statKey = `${filePath}\0${rawSize}\0${mtimeMs}\0${encoding}`;
+      const existing = assetCache.get(statKey);
+      if (existing) {
+        return HttpServerResponse.uint8Array(existing.bytes, {
+          headers: withCachedEncodingHeaders(headers, existing.encoding),
+          contentType,
+        });
+      }
+      const rawBytes = yield* readOpenedStaticFile(opened.file, fileInfo.size);
+      const entry = yield* Effect.promise(() =>
+        assetCache.getOrCompress({
+          key: statKey,
+          encoding,
+          contentType,
+          rawSize: rawBytes.byteLength,
+          etag,
+          lastModified,
+          immutable,
+          immutableFilePath: immutable ? filePath : undefined,
+          loadRaw: () => Promise.resolve(rawBytes),
+        }),
+      );
+      return HttpServerResponse.uint8Array(entry.bytes, {
+        headers: withCachedEncodingHeaders(headers, entry.encoding),
+        contentType,
+      });
+    }
+
     // The request scope closes the handle for GET, HEAD, 304, errors, and cancellation.
     // HEAD still passes through compression, which selects headers without reading the stream.
     return HttpServerResponse.stream(
@@ -937,7 +1072,9 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
 );
 
 export const layerStaticAndDevRoute = Layer.unwrap(
-  loadImmutableBuildAssets.pipe(
-    Effect.map((assets) => HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets))),
-  ),
+  Effect.sync(() => {
+    const assetCache = new StaticAssetCache();
+    const manifestCache = new StaticBuildManifestCache(() => assetCache.clear());
+    return HttpRouter.add("GET", "*", handleStaticAndDevRequest(assetCache, manifestCache));
+  }),
 );

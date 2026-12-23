@@ -659,6 +659,94 @@ it.layer(
       expect(active.size).toBe(0);
     }),
   );
+
+  it.effect(
+    "marks Vite hashed assets immutable (including dynamic chunks omitted from manifest) and serves cached hits without re-opening disk files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-immutable-" });
+        yield* fs.makeDirectory(path.join(staticDir, ".vite"), { recursive: true });
+        yield* fs.makeDirectory(path.join(staticDir, "assets", "pdfjs-6.4.299"), {
+          recursive: true,
+        });
+        const listedPath = path.join(staticDir, "assets", "main-Ab12Cd34.js");
+        const dynamicChunkPath = path.join(staticDir, "assets", "c-ByMOY1tF.js");
+        const pdfjsPath = path.join(staticDir, "assets", "pdfjs-6.4.299", "openjpeg.wasm");
+        const jsBody = "export const chunk = 'cached immutable payload';\n".repeat(120);
+        yield* fs.writeFileString(listedPath, jsBody);
+        yield* fs.writeFileString(dynamicChunkPath, jsBody);
+        yield* fs.writeFileString(pdfjsPath, "wasm-placeholder".repeat(100));
+        yield* fs.writeFileString(
+          path.join(staticDir, ".vite", "manifest.json"),
+          JSON.stringify({ "src/main.tsx": { file: "assets/main-Ab12Cd34.js" } }),
+        );
+
+        let opens = 0;
+        const countedFs = FileSystem.FileSystem.of({
+          ...fs,
+          open: (candidate, options) => {
+            if (candidate === listedPath || candidate === dynamicChunkPath) {
+              opens += 1;
+            }
+            return fs.open(candidate, options);
+          },
+        });
+        const request = yield* makeStaticRequest(staticDir).pipe(
+          Effect.provideService(FileSystem.FileSystem, countedFs),
+        );
+
+        const first = yield* request("/assets/main-Ab12Cd34.js", {
+          headers: { "accept-encoding": "br, gzip" },
+        });
+        expect(first.status).toBe(200);
+        expect(first.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+        expect(first.headers["content-encoding"]).toBe("br");
+        expect(yield* first.text).toBe(jsBody);
+        expect(opens).toBe(1);
+
+        // Second request hits the in-memory compressed LRU without opening the file again.
+        const second = yield* request("/assets/main-Ab12Cd34.js", {
+          headers: { "accept-encoding": "br, gzip" },
+        });
+        expect(second.status).toBe(200);
+        expect(second.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+        expect(second.headers["content-encoding"]).toBe("br");
+        expect(yield* second.text).toBe(jsBody);
+        expect(opens).toBe(1);
+
+        // Dynamic grammar chunk omitted from manifest.json still gets immutable in a Vite build dir.
+        const dynamicRes = yield* request("/assets/c-ByMOY1tF.js", {
+          headers: { "accept-encoding": "gzip" },
+        });
+        expect(dynamicRes.status).toBe(200);
+        expect(dynamicRes.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+        expect(dynamicRes.headers["content-encoding"]).toBe("gzip");
+
+        // Versioned pdfjs asset also gets immutable.
+        const pdfRes = yield* request("/assets/pdfjs-6.4.299/openjpeg.wasm");
+        expect(pdfRes.status).toBe(200);
+        expect(pdfRes.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+      }),
+  );
+
+  it.effect("keeps hash-like assets no-cache when staticDir has no Vite manifest", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-custom-" });
+      yield* fs.makeDirectory(path.join(staticDir, "assets"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(staticDir, "assets", "custom-Ab12Cd34.js"),
+        "export const custom = true;",
+      );
+      const request = yield* makeStaticRequest(staticDir);
+      const response = yield* request("/assets/custom-Ab12Cd34.js");
+      expect(response.status).toBe(200);
+      expect(response.headers["cache-control"]).toBe("no-cache");
+    }),
+  );
 });
 
 describe("video asset byte ranges", () => {

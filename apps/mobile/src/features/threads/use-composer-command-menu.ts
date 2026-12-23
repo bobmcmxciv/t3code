@@ -266,6 +266,7 @@ export function useComposerCommandMenu({
   environments = EMPTY_ENVIRONMENTS,
   linkedEnvironments = NO_LINKED_ENVIRONMENTS,
   currentThreadId = null,
+  currentProjectId = null,
   projectCwd,
   pullRequestProjectId = null,
   pullRequestRepository = null,
@@ -292,6 +293,7 @@ export function useComposerCommandMenu({
   /** The machines `environmentId` links to, by name, whose threads the picker also offers. */
   readonly linkedEnvironments?: ReadonlyMap<EnvironmentId, string>;
   readonly currentThreadId?: ThreadId | null;
+  readonly currentProjectId?: ProjectId | null;
   readonly projectCwd: string | null;
   readonly pullRequestProjectId?: ProjectId | null;
   readonly pullRequestRepository?: string | null;
@@ -369,9 +371,10 @@ export function useComposerCommandMenu({
   });
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
+  const isThreadTrigger = trigger?.kind === "path" || trigger?.kind === "pull-request";
   useThreadSearch(
-    trigger?.kind === "path" && environmentId ? [environmentId, ...linkedEnvironments.keys()] : [],
-    trigger?.kind === "path" ? trigger.query : "",
+    isThreadTrigger && environmentId ? [environmentId, ...linkedEnvironments.keys()] : [],
+    isThreadTrigger ? trigger.query : "",
     { titlesOnly: true },
   );
   const pullRequestSearch = useComposerPullRequestSearch({
@@ -386,9 +389,26 @@ export function useComposerCommandMenu({
     if (!trigger) return [];
 
     if (trigger.kind === "pull-request") {
-      return pullRequestSearch.entries.map((entry) => ({
+      const threadItems: ComposerCommandItem[] = environmentId
+        ? matchComposerThreadItems(
+            {
+              shells: threadShells,
+              environmentId,
+              linkedEnvironments,
+              excludeThreadId: currentThreadId,
+              currentProjectId: currentProjectId ?? pullRequestProjectId,
+              projects,
+              query: trigger.query,
+              allowEmptyQuery: true,
+              limit: 12,
+              now,
+            },
+            messages,
+          )
+        : [];
+      const pullRequestItems: ComposerCommandItem[] = pullRequestSearch.entries.map((entry) => ({
         id: `pr:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
-        type: "pull-request",
+        type: "pull-request" as const,
         pullRequest: {
           number: entry.number,
           title: entry.title,
@@ -405,6 +425,23 @@ export function useComposerCommandMenu({
             : `${entry.repository} · `
         }${entry.title}`,
       }));
+      const exactPrNumber =
+        trigger.query.length > 0 && /^\d+$/u.test(trigger.query) ? Number(trigger.query) : null;
+      if (
+        exactPrNumber !== null &&
+        pullRequestItems.some(
+          (item) => item.type === "pull-request" && item.pullRequest.number === exactPrNumber,
+        )
+      ) {
+        const exactPr = pullRequestItems.filter(
+          (item) => item.type === "pull-request" && item.pullRequest.number === exactPrNumber,
+        );
+        const otherPrs = pullRequestItems.filter(
+          (item) => !(item.type === "pull-request" && item.pullRequest.number === exactPrNumber),
+        );
+        return [...exactPr, ...threadItems, ...otherPrs];
+      }
+      return [...threadItems, ...pullRequestItems];
     }
 
     if (trigger.kind === "slash-command") {
@@ -540,6 +577,8 @@ export function useComposerCommandMenu({
               environmentId,
               linkedEnvironments,
               excludeThreadId: currentThreadId,
+              currentProjectId: currentProjectId ?? pullRequestProjectId,
+              projects,
               query: trigger.query,
               now,
             },
@@ -614,14 +653,15 @@ export function useComposerCommandMenu({
       return;
     }
     if (item.type === "thread") {
-      if (!ownerKey || trigger.kind !== "path") return;
+      if (!ownerKey || (trigger.kind !== "path" && trigger.kind !== "pull-request")) return;
       const shell = threadShells.find(
         (candidate) =>
           candidate.environmentId === item.thread.environmentId &&
           candidate.id === item.thread.threadId,
       );
-      if (!shell) return;
-      const record = threadContextRecord(item.thread, shell.title);
+      const title = shell?.title ?? item.label;
+      if (!title) return;
+      const record = threadContextRecord(item.thread, title);
       const existing = getComposerDraftSnapshot(ownerKey).context?.records ?? [];
       const alreadyAttached = existing.some((entry) => entry.contextId === record.contextId);
       if (!alreadyAttached && existing.length >= COMPOSER_CONTEXT_MAX_RECORDS) {
@@ -717,12 +757,14 @@ export function useComposerCommandMenu({
     items,
     skills,
     isLoading:
-      trigger?.kind === "pull-request" ? pullRequestSearch.isPending : pathSearch.isPending,
+      trigger?.kind === "pull-request"
+        ? items.length === 0 && pullRequestSearch.isPending
+        : pathSearch.isPending,
     error:
       trigger?.kind === "pull-request"
-        ? pullRequestProjectId === null || pullRequestRepository === null
-          ? gt`Pull requests are unavailable for this project.`
-          : pullRequestSearch.error
+        ? items.length === 0
+          ? pullRequestSearch.error
+          : null
         : null,
     onSelect,
   };

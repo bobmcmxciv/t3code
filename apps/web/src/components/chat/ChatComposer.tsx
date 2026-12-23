@@ -1294,6 +1294,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     linkedEnvironments,
     gitCwd,
     activeThreadId,
+    activeProjectId: activeProjectId ?? null,
     pullRequestProjectId,
     pullRequestRepository,
     threadPullRequests,
@@ -2280,10 +2281,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     if (item.type === "thread") {
-      if (trigger.kind !== "path") return;
-      const shell = readThreadShell(item.thread);
-      if (!shell) return;
-      const record = threadContextRecord(item.thread, shell.title);
+      if (trigger.kind !== "path" && trigger.kind !== "pull-request") return;
+      const title = readThreadShell(item.thread)?.title ?? item.label;
+      if (!title) return;
+      const record = threadContextRecord(item.thread, title);
       const replacement = `${formatInlineContextReference(threadContextReference(record))} `;
       const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
         snapshot.value,
