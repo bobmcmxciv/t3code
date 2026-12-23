@@ -12,6 +12,7 @@ import { isBrowserPreviewFile } from "~/browser/openFileInPreview";
 import { isPdfPreviewFile } from "./BrowserDocumentFrame";
 import { promptFileCommentEntries, remapFileCommentAnnotations } from "./fileCommentAnnotations";
 import {
+  filePreviewErrorEnvironmentLabel,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
@@ -29,6 +30,15 @@ describe("file preview read errors", () => {
       message: "Legacy file read failure.",
     });
     expect(filePreviewReadErrorMessage(error)).toBe("Legacy file read failure.");
+  });
+
+  it("normalizes environment labels for file read error hints", () => {
+    expect(filePreviewErrorEnvironmentLabel("  Peter VIRCS 隔离实例  ")).toBe(
+      "Peter VIRCS 隔离实例",
+    );
+    expect(filePreviewErrorEnvironmentLabel("   ")).toBeNull();
+    expect(filePreviewErrorEnvironmentLabel(null)).toBeNull();
+    expect(filePreviewErrorEnvironmentLabel(undefined)).toBeNull();
   });
 });
 

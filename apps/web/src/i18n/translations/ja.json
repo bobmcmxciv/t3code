@@ -18935,6 +18935,18 @@
       }
     }
   ],
+  "0c45fa957b563158": [
+    "Environment:",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
   "d7816034ced14c51": [
     "ワークスペースフォルダー:",
     " ",
@@ -18948,6 +18960,7 @@
     },
     "。リンクのパスを確認するか、[ファイル] でファイルを探してください。"
   ],
+  "1a2c93f2f0d53b52": "This preview reads files from the current thread's host environment. If the file lives on another machine (for example, written over SSH), switch to that host's environment or keep a local copy in this workspace.",
   "a88409ec4e4a99a3": "フォントを読み込めませんでした。",
   "e57f07999371a29c": "フォントのプレビューは 10 MB までです。",
   "2e6b284aee404f34": "フォントを利用できません。",

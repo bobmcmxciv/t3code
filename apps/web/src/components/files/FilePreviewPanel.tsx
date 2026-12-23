@@ -87,7 +87,11 @@ import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewComme
 import { assetEnvironment } from "~/state/assets";
 import { useFileDownload } from "./useFileDownload";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
-import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
+import {
+  useEnvironment,
+  useEnvironmentHttpBaseUrl,
+  usePrimaryEnvironmentId,
+} from "~/state/environments";
 import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { previewEnvironment } from "~/state/preview";
 import { serverEnvironment } from "~/state/server";
@@ -133,6 +137,7 @@ import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { projectFileCacheKey } from "./fileContentRevision";
 import {
+  filePreviewErrorEnvironmentLabel,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
@@ -1345,6 +1350,8 @@ function FilePreviewPanelContent({
   const isHtml = relativePath !== null && !isPdf && isBrowserPreviewFile(relativePath);
   const isHostFile =
     attachment !== undefined || (relativePath !== null && isHostPath(relativePath));
+  const environment = useEnvironment(environmentId);
+  const errorEnvironmentLabel = filePreviewErrorEnvironmentLabel(environment?.label);
   const fileAccess = useFilesystemReadAccess(environmentId, m);
   const { canReadFiles } = fileAccess;
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
@@ -1917,6 +1924,16 @@ function FilePreviewPanelContent({
                     </T>
                   </p>
                 ) : null}
+                {errorEnvironmentLabel ? (
+                  <p className="text-muted-foreground">
+                    <T>
+                      Environment:{" "}
+                      <code className="font-mono text-foreground select-all">
+                        <Var>{errorEnvironmentLabel}</Var>
+                      </code>
+                    </T>
+                  </p>
+                ) : null}
                 {!isHostFile ? (
                   <p className="text-muted-foreground">
                     <T>
@@ -1927,7 +1944,15 @@ function FilePreviewPanelContent({
                       . Check the link's path or locate the file in Files.
                     </T>
                   </p>
-                ) : null}
+                ) : (
+                  <p className="mx-auto max-w-md text-muted-foreground">
+                    <T>
+                      This preview reads files from the current thread's host environment. If the
+                      file lives on another machine (for example, written over SSH), switch to that
+                      host's environment or keep a local copy in this workspace.
+                    </T>
+                  </p>
+                )}
               </div>
             </div>
           ) : relativePath && file.data === null ? (

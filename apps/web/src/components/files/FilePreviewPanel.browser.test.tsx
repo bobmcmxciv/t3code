@@ -1,10 +1,12 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import {
   EnvironmentId,
+  ProjectReadFileError,
   ThreadId,
   type ClientSettings,
   type ProjectReadFileResult,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import JSZip from "jszip";
 import { StrictMode, type ReactNode } from "react";
@@ -22,6 +24,9 @@ import {
 
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
+  fileError: null as string | null,
+  readError: null as ProjectReadFileError | null,
+  environmentLabel: null as string | null,
   fileRefresh: vi.fn(),
   optimistic: null as ProjectReadFileResult | null,
   writeFile: vi.fn(),
@@ -94,6 +99,8 @@ vi.mock(import("~/browser/previewRuntime"), async (original) => ({
 }));
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
+  useEnvironment: () =>
+    state.environmentLabel === null ? null : ({ label: state.environmentLabel } as never),
   useEnvironmentHttpBaseUrl: () => "http://environment.test",
 }));
 vi.mock(import("~/state/assets"), async (original) => {
@@ -170,11 +177,11 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
   ...(await original()),
   useProjectFileQuery: () => ({
     data: state.file,
-    error: null,
+    error: state.fileError,
     isPending: false,
-    readError: null,
+    readError: state.readError,
     isNotFile: false,
-    isFile: true,
+    isFile: state.fileError === null,
     refresh: state.fileRefresh,
   }),
   getOptimisticProjectFileQueryData: () => state.optimistic,
@@ -217,6 +224,9 @@ function setup() {
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
+  state.fileError = null;
+  state.readError = null;
+  state.environmentLabel = null;
   state.fileRefresh.mockReset();
   state.optimistic = null;
   state.assetUrl = { _tag: "Loading" };
@@ -2385,4 +2395,45 @@ it.each([
   expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
   expect(screen.getByRole("button", { name: "Copy contents" }).query()).not.toBeNull();
   if (truncated) await expect.element(screen.getByText("beta body")).toBeVisible();
+});
+
+it("shows the queried host environment and cross-host hint when reading a missing host path", async () => {
+  using _settings = setup();
+  const decodeReadError = Schema.decodeSync(ProjectReadFileError);
+  const attempted =
+    "C:\\Windows\\system32\\config\\systemprofile\\.local\\state\\kuajing\\hiagent\\kb-segment-audit-20261223\\kb-segment-audit.md";
+  state.file = null;
+  state.fileError = "The file could not be accessed or read. It may be missing or inaccessible.";
+  state.readError = decodeReadError({
+    _tag: "ProjectReadFileError",
+    message: state.fileError,
+    failure: "operation_failed",
+    operation: "realpath-target",
+    resolvedPath: attempted,
+    operationPath: attempted,
+  });
+  state.environmentLabel = "Peter VIRCS 隔离实例";
+
+  const relativePath =
+    "~/.local/state/kuajing/hiagent/kb-segment-audit-20261223/kb-segment-audit.md";
+  await using screen = await render(<I18nProvider>{filePreview(relativePath)}</I18nProvider>);
+  await expect.element(screen.getByText(attempted)).toBeVisible();
+  await expect.element(screen.getByText("Peter VIRCS 隔离实例")).toBeVisible();
+  await expect
+    .element(
+      screen.getByText(/This preview reads files from the current thread's host environment/i),
+    )
+    .toBeVisible();
+
+  __resetClientSettingsPersistenceForTests();
+  updateClientSettings({ language: "zh" as ClientSettings["language"] });
+  startI18n();
+  await whenLocaleReady();
+  await expect.element(screen.getByText(/当前环境：/)).toBeVisible();
+  await expect.element(screen.getByText(/此预览仅从当前会话所在的宿主环境读取文件/)).toBeVisible();
+
+  __resetClientSettingsPersistenceForTests();
+  updateClientSettings({ language: "en" as ClientSettings["language"] });
+  startI18n();
+  await whenLocaleReady();
 });

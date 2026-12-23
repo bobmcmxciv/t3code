@@ -13,6 +13,13 @@ export function resolveFilePreviewPath(path: string | null, cwd: string): string
 export const isMarkdownPreviewFile = (path: string): boolean =>
   /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path);
 
+export function filePreviewErrorEnvironmentLabel(
+  environmentLabel: string | null | undefined,
+): string | null {
+  const trimmed = environmentLabel?.trim();
+  return trimmed ? trimmed : null;
+}
+
 export function filePreviewReadErrorMessage(
   error: ProjectReadFileError,
   resolve: MessageResolver = m,
